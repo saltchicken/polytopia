@@ -1,4 +1,4 @@
-//! tesseract — a terminal TUI that renders rotating 3D and 4D polytopes as depth-shaded
+//! polytopia — a terminal TUI that renders rotating 3D and 4D polytopes as depth-shaded
 //! wireframes.
 //!
 //! Shapes are drawn with ratatui's [`Canvas`]: their vertices are rotated in 4D, perspective-

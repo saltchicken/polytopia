@@ -21,6 +21,15 @@ pub struct Polytope {
     pub edges: Vec<(usize, usize)>,
 }
 
+/// A single row in the shape picker: either a non-selectable section header or a selectable shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerRow {
+    /// A section header (e.g. "3D — Platonic solids"). Not selectable.
+    Header(&'static str),
+    /// A selectable shape, referenced by its index into the `polytopes` slice.
+    Item(usize),
+}
+
 impl Polytope {
     /// Build a polytope from its vertices, deriving the edges automatically.
     pub fn new(name: &'static str, vertices: Vec<Vec4>) -> Self {
@@ -48,6 +57,30 @@ impl Polytope {
             Self::tesseract(),
             Self::cell(),
         ]
+    }
+
+    /// Build the shape-picker rows: every shape grouped by dimension (all 3D shapes first, then
+    /// all 4D shapes), preserving original order within each group and inserting a
+    /// [`PickerRow::Header`] before each non-empty group.
+    pub fn picker_rows(polytopes: &[Polytope]) -> Vec<PickerRow> {
+        let groups: [(&'static str, bool); 2] = [
+            ("3D — Platonic solids", true),
+            ("4D — Regular polychora", false),
+        ];
+        let mut rows = Vec::new();
+        for (label, is_3d) in groups {
+            let items: Vec<usize> = (0..polytopes.len())
+                .filter(|&i| polytopes[i].is_3d() == is_3d)
+                .collect();
+            if items.is_empty() {
+                continue;
+            }
+            rows.push(PickerRow::Header(label));
+            for i in items {
+                rows.push(PickerRow::Item(i));
+            }
+        }
+        rows
     }
 }
 
@@ -141,6 +174,63 @@ mod tests {
                 "{} has duplicate edges",
                 poly.name
             );
+        }
+    }
+
+    #[test]
+    fn picker_rows_group_by_dimension() {
+        let all = Polytope::all();
+        let rows = Polytope::picker_rows(&all);
+
+        // One header per non-empty dimension group, plus one row per shape.
+        assert_eq!(
+            rows.len(),
+            all.len() + 2,
+            "expected a header for each dimension group"
+        );
+
+        let n_3d = all.iter().filter(|p| p.is_3d()).count();
+        let second_header = 1 + n_3d; // first header (row 0) + the 3D items that follow it.
+
+        // Row 0 is the first header; the second header sits right after the 3D group.
+        assert!(matches!(rows[0], PickerRow::Header(_)));
+        assert!(
+            matches!(rows[second_header], PickerRow::Header(_)),
+            "row {second_header} should be the 4D group header"
+        );
+
+        // Every shape appears exactly once as an Item, with a valid index.
+        let items: Vec<usize> = rows
+            .iter()
+            .filter_map(|r| match r {
+                PickerRow::Item(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            items.len(),
+            all.len(),
+            "every shape must be selectable exactly once"
+        );
+        let mut sorted = items.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..all.len()).collect::<Vec<_>>());
+
+        // All 3D shapes come before the second header; all 4D shapes come after it.
+        for (pos, row) in rows.iter().enumerate() {
+            if let PickerRow::Item(i) = row {
+                if all[*i].is_3d() {
+                    assert!(
+                        pos < second_header,
+                        "3D shape at row {pos} should be in the first group"
+                    );
+                } else {
+                    assert!(
+                        pos > second_header,
+                        "4D shape at row {pos} should be in the second group"
+                    );
+                }
+            }
         }
     }
 }

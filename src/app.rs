@@ -7,7 +7,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::DefaultTerminal;
 
 use crate::geometry::{Plane, Rotation};
-use crate::polytopes::Polytope;
+use crate::polytopes::{PickerRow, Polytope};
 use crate::render;
 
 /// Frame interval for the animation loop (~60 fps).
@@ -28,18 +28,29 @@ struct App {
     speeds: [f64; 2],
     /// Global speed multiplier applied to `speeds` (↑/↓).
     scale: f64,
+    /// Whether the shape-picker overlay is open.
+    picker_open: bool,
+    /// Cursor position over the picker's selectable items (headers are skipped).
+    picker_cursor: usize,
+    /// The picker rows (grouped by dimension), computed once at startup.
+    picker_rows: Vec<PickerRow>,
     running: bool,
 }
 
 impl App {
     fn new() -> Self {
+        let polytopes = Polytope::all();
+        let picker_rows = Polytope::picker_rows(&polytopes);
         let mut app = Self {
-            polytopes: Polytope::all(),
+            polytopes,
             index: 0,
             planes: [Plane::YZ, Plane::XZ],
             angles: [0.0; 2],
             speeds: [0.6, 1.0],
             scale: 1.0,
+            picker_open: false,
+            picker_cursor: 0,
+            picker_rows,
             running: true,
         };
         app.reset_spin();
@@ -89,28 +100,85 @@ impl App {
         self.reset_spin();
     }
 
-    /// Jump directly to a shape by 1-based position.
-    fn jump(&mut self, one_based: usize) {
-        if one_based >= 1 && one_based <= self.polytopes.len() {
-            self.index = one_based - 1;
+    /// Number of selectable shapes in the picker (rows that are [`PickerRow::Item`]).
+    fn picker_item_count(&self) -> usize {
+        self.picker_rows
+            .iter()
+            .filter(|r| matches!(r, PickerRow::Item(_)))
+            .count()
+    }
+
+    /// Map a cursor position (over selectable items only) to the shape index it points at.
+    fn picker_shape_at(&self, cursor: usize) -> Option<usize> {
+        let mut seen = 0usize;
+        for row in &self.picker_rows {
+            if let PickerRow::Item(i) = row {
+                if seen == cursor {
+                    return Some(*i);
+                }
+                seen += 1;
+            }
+        }
+        None
+    }
+
+    /// Open the picker with the cursor resting on the currently selected shape.
+    fn open_picker(&mut self) {
+        let mut seen = 0usize;
+        for row in &self.picker_rows {
+            if let PickerRow::Item(i) = row {
+                if *i == self.index {
+                    self.picker_cursor = seen;
+                    break;
+                }
+                seen += 1;
+            }
+        }
+        self.picker_open = true;
+    }
+
+    /// Move the picker cursor by `delta` (wrapping over selectable items).
+    fn move_picker(&mut self, delta: isize) {
+        let n = self.picker_item_count();
+        if n == 0 {
+            return;
+        }
+        self.picker_cursor = (self.picker_cursor as isize + delta).rem_euclid(n as isize) as usize;
+    }
+
+    /// Confirm the picker: select the shape under the cursor and close.
+    fn confirm_picker(&mut self) {
+        if let Some(i) = self.picker_shape_at(self.picker_cursor) {
+            self.index = i;
             self.reset_spin();
         }
+        self.picker_open = false;
     }
 
     /// Handle a single key press.
     fn on_key(&mut self, code: KeyCode) {
+        if self.picker_open {
+            self.on_picker_key(code);
+            return;
+        }
         match code {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Up => self.scale = (self.scale * 1.2).min(MAX_SCALE),
             KeyCode::Down => self.scale = (self.scale / 1.2).max(MIN_SCALE),
             KeyCode::Char(']') => self.step(1),
             KeyCode::Char('[') => self.step(-1),
-            KeyCode::Char(c) if c.is_ascii_digit() => {
-                let d = (c as u8 - b'0') as usize;
-                if d != 0 {
-                    self.jump(d);
-                }
-            }
+            KeyCode::Char('/') | KeyCode::Tab => self.open_picker(),
+            _ => {}
+        }
+    }
+
+    /// Handle a key press while the picker overlay is open.
+    fn on_picker_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => self.picker_open = false,
+            KeyCode::Up | KeyCode::Char('k') => self.move_picker(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_picker(1),
+            KeyCode::Enter => self.confirm_picker(),
             _ => {}
         }
     }
@@ -123,7 +191,20 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
 
     while app.running {
         let rot = app.rotation();
-        terminal.draw(|frame| render::draw_polytope(frame, frame.area(), app.current(), &rot))?;
+        terminal.draw(|frame| {
+            let area = frame.area();
+            render::draw_polytope(frame, area, app.current(), &rot);
+            if app.picker_open {
+                render::draw_picker(
+                    frame,
+                    area,
+                    &app.polytopes,
+                    &app.picker_rows,
+                    app.picker_cursor,
+                    app.index,
+                );
+            }
+        })?;
 
         if event::poll(TICK)? {
             match event::read()? {

@@ -1,12 +1,13 @@
 //! Rendering: draw any [`Polytope`] as a depth-shaded wireframe on ratatui's `Canvas`.
 
 use crate::geometry::{Rotation, project_vertex};
-use crate::polytopes::Polytope;
+use crate::polytopes::{PickerRow, Polytope};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Line as CanvasLine, Points};
-use ratatui::widgets::{Block, Borders};
+use ratatui::widgets::{Block, Borders, Paragraph};
 
 /// Camera distance for the 4D -> 3D projection (larger = less perspective distortion).
 const CAMERA_4D: f64 = 4.0;
@@ -30,7 +31,7 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
 
     let dim = if poly.is_3d() { "3D" } else { "4D" };
     let block = Block::default().borders(Borders::ALL).title(format!(
-        " {}  ·  {}   ↑↓: speed   [ ]: shape   1-7: jump   q: quit ",
+        " {}  ·  {}   ↑↓: speed   [ ]: cycle   /: pick   q: quit ",
         poly.name, dim
     ));
 
@@ -68,6 +69,73 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
         });
 
     frame.render_widget(canvas, area);
+}
+
+/// Render the shape-picker overlay: all shapes grouped by dimension, with the current shape
+/// marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
+pub fn draw_picker(
+    frame: &mut Frame,
+    area: Rect,
+    polytopes: &[Polytope],
+    rows: &[PickerRow],
+    cursor: usize,
+    current_index: usize,
+) {
+    // Build the display lines, tracking which selectable item each row is.
+    let mut item_seen = 0usize;
+    let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 1);
+    for row in rows {
+        match row {
+            PickerRow::Header(label) => {
+                lines.push(Line::from(Span::styled(
+                    format!("  {label}"),
+                    Style::default().bold().fg(Color::DarkGray),
+                )));
+            }
+            PickerRow::Item(i) => {
+                let is_cursor = item_seen == cursor;
+                let is_current = *i == current_index;
+                let name = polytopes[*i].name;
+
+                let mut style = Style::default();
+                if is_current {
+                    style = style.fg(Color::Cyan);
+                }
+                if is_cursor {
+                    style = style.bold().fg(Color::White).bg(Color::DarkGray);
+                }
+
+                let arrow = if is_cursor { "❯" } else { " " };
+                let marker = if is_current { "● " } else { "  " };
+                lines.push(Line::from(Span::styled(
+                    format!("{arrow} {marker}{name}"),
+                    style,
+                )));
+                item_seen += 1;
+            }
+        }
+    }
+    lines.push(Line::from(Span::styled(
+        "  ↑/↓ move · Enter select · Esc close",
+        Style::default().fg(Color::DarkGray),
+    )));
+
+    // Size the block to its content and center it over the scene.
+    let width = lines.iter().map(Line::width).max().unwrap_or(20);
+    let height = lines.len();
+
+    let block_w = (width as u16 + 4).min(area.width);
+    let block_h = (height as u16 + 2).min(area.height); // +2 for the top/bottom borders.
+    let x = area.x + (area.width.saturating_sub(block_w)) / 2;
+    let y = area.y + (area.height.saturating_sub(block_h)) / 2;
+    let rect = Rect::new(x, y, block_w, block_h);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Choose shape ")
+        .style(Style::default().bg(Color::Black));
+
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// Map a depth value to a cyan shade; nearer points are brighter.

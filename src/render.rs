@@ -82,6 +82,11 @@ pub fn draw_picker(
     current_index: usize,
 ) {
     // Build the display lines, tracking which selectable item each row is.
+    //
+    // Every span pins an explicit foreground *and* background. Relying on ratatui's default
+    // (`Color::Reset`) would make a cell fall back to the terminal's ambient color — which, in
+    // these rows, is being set by the cyan wireframe drawn behind the modal — so the text would
+    // appear tinted by the shape. An explicit `bg(Color::Black)` also keeps the modal opaque.
     let mut item_seen = 0usize;
     let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 1);
     for row in rows {
@@ -89,7 +94,7 @@ pub fn draw_picker(
             PickerRow::Header(label) => {
                 lines.push(Line::from(Span::styled(
                     format!("  {label}"),
-                    Style::default().bold().fg(Color::DarkGray),
+                    Style::default().bold().fg(Color::DarkGray).bg(Color::Black),
                 )));
             }
             PickerRow::Item(i) => {
@@ -97,7 +102,8 @@ pub fn draw_picker(
                 let is_current = *i == current_index;
                 let name = polytopes[*i].name;
 
-                let mut style = Style::default();
+                // Neutral, self-contained base style: explicit fg + opaque black bg.
+                let mut style = Style::default().fg(Color::Gray).bg(Color::Black);
                 if is_current {
                     style = style.fg(Color::Cyan);
                 }
@@ -117,7 +123,7 @@ pub fn draw_picker(
     }
     lines.push(Line::from(Span::styled(
         "  ↑/↓ move · Enter select · Esc close",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(Color::DarkGray).bg(Color::Black),
     )));
 
     // Size the block to its content and center it over the scene.
@@ -133,11 +139,12 @@ pub fn draw_picker(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" Choose shape ")
-        .style(Style::default().bg(Color::Black));
+        .style(Style::default().fg(Color::Gray).bg(Color::Black));
 
-    // Fill the modal area with a solid background so the rotating polytope drawn behind it does
-    // not show through. A `Block` only restyles the cells already there; it does not clear their
-    // glyphs, so we explicitly overwrite them with blank, black-backgrounded cells first.
+    // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn
+    // behind it neither shows through nor tints the text. A `Block` only restyles the cells
+    // already there; it does not clear their glyphs, so we explicitly overwrite them with blank
+    // cells that pin both an opaque black background and a concrete foreground (no `Color::Reset`).
     {
         let buf = frame.buffer_mut();
         for y in rect.y..rect.y + rect.height {
@@ -145,7 +152,7 @@ pub fn draw_picker(
                 rect.x,
                 y,
                 " ".repeat(rect.width as usize),
-                Style::default().bg(Color::Black),
+                Style::default().fg(Color::White).bg(Color::Black),
             );
         }
     }

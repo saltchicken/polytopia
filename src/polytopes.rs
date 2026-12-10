@@ -56,6 +56,8 @@ impl Polytope {
             Self::icosahedron(),
             Self::tesseract(),
             Self::cell(),
+            Self::five_cell(),
+            Self::twenty_four_cell(),
         ]
     }
 
@@ -138,7 +140,7 @@ mod tests {
     #[test]
     fn vertex_and_edge_counts() {
         // (name, vertices, edges) for each regular polytope.
-        let expected: [(&str, usize, usize); 7] = [
+        let expected: [(&str, usize, usize); 9] = [
             ("tetrahedron", 4, 6),
             ("cube", 8, 12),
             ("octahedron", 6, 12),
@@ -146,6 +148,8 @@ mod tests {
             ("icosahedron", 12, 30),
             ("tesseract", 16, 32),
             ("16-cell", 8, 24),
+            ("5-cell", 5, 10),
+            ("24-cell", 24, 96),
         ];
         for poly in Polytope::all() {
             check_valid(&poly);

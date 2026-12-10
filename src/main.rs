@@ -4,8 +4,8 @@
 //! Shapes are drawn with ratatui's [`Canvas`]: their vertices are rotated in 4D, perspective-
 //! projected 4D -> 3D -> 2D, and shaded by depth so nearer edges appear brighter.
 //!
-//! Controls: `↑`/`↓` speed up/slow down · `[`/`]` previous/next shape · `1`–`7` jump to a shape
-//! · `q` or `Esc` quits.
+//! Controls: `↑`/`↓` speed up/slow down · `[`/`]` previous/next shape · `/` (or `Tab`) open the
+//! shape picker — `j`/`k` or `↑`/`↓` to move, `Enter` to select, `Esc` to close · `q` or `Esc` quits.
 
 mod app;
 mod geometry;

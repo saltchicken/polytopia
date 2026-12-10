@@ -135,6 +135,20 @@ pub fn draw_picker(
         .title(" Choose shape ")
         .style(Style::default().bg(Color::Black));
 
+    // Fill the modal area with a solid background so the rotating polytope drawn behind it does
+    // not show through. A `Block` only restyles the cells already there; it does not clear their
+    // glyphs, so we explicitly overwrite them with blank, black-backgrounded cells first.
+    {
+        let buf = frame.buffer_mut();
+        for y in rect.y..rect.y + rect.height {
+            buf.set_string(
+                rect.x,
+                y,
+                " ".repeat(rect.width as usize),
+                Style::default().bg(Color::Black),
+            );
+        }
+    }
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 

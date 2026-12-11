@@ -19,7 +19,7 @@ impl Polytope {
         Self::new("tesseract", v)
     }
 
-    /// 16-cell (4-simplex): 8 vertices, 24 edges.
+    /// 16-cell (4-orthoplex): 8 vertices, 24 edges.
     pub fn cell() -> Self {
         Self::new(
             "16-cell",

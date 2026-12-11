@@ -14,7 +14,7 @@ const CAMERA_4D: f64 = 4.0;
 /// Camera distance for the 3D -> 2D projection.
 const CAMERA_3D: f64 = 5.0;
 /// Half-extent of the world-space viewport used to fit the polytope on screen.
-const WORLD_HALF: f64 = 6.0;
+const WORLD_HALF: f64 = 3.0;
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
 pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotation) {

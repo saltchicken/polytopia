@@ -20,7 +20,7 @@ const MAX_SCALE: f64 = 5.0;
 struct App {
     polytopes: Vec<Polytope>,
     index: usize,
-    /// The two planes we animate (chosen by the current shape's dimension).
+    /// The two planes we animate (chosen by the current polytope's dimension).
     planes: [Plane; 2],
     /// Current angle (radians) for each animated plane.
     angles: [f64; 2],
@@ -28,7 +28,7 @@ struct App {
     speeds: [f64; 2],
     /// Global speed multiplier applied to `speeds` (↑/↓).
     scale: f64,
-    /// Whether the shape-picker overlay is open.
+    /// Whether the polytope-picker overlay is open.
     picker_open: bool,
     /// Cursor position over the picker's selectable items (headers are skipped).
     picker_cursor: usize,
@@ -62,7 +62,7 @@ impl App {
         &self.polytopes[self.index]
     }
 
-    /// Pick the animated planes and reset angles/speeds for the current shape's dimension.
+    /// Pick the animated planes and reset angles/speeds for the current polytope's dimension.
     fn reset_spin(&mut self) {
         if self.current().is_3d() {
             // Rotate around the X and Y axes == rotate in the YZ and XZ planes.
@@ -93,14 +93,14 @@ impl App {
         }
     }
 
-    /// Cycle to the next/previous shape (wrapping) and reset the spin.
+    /// Cycle to the next/previous polytope (wrapping) and reset the spin.
     fn step(&mut self, delta: isize) {
         let n = self.polytopes.len();
         self.index = (self.index as isize + delta).rem_euclid(n as isize) as usize;
         self.reset_spin();
     }
 
-    /// Number of selectable shapes in the picker (rows that are [`PickerRow::Item`]).
+    /// Number of selectable polytopes in the picker (rows that are [`PickerRow::Item`]).
     fn picker_item_count(&self) -> usize {
         self.picker_rows
             .iter()
@@ -108,8 +108,8 @@ impl App {
             .count()
     }
 
-    /// Map a cursor position (over selectable items only) to the shape index it points at.
-    fn picker_shape_at(&self, cursor: usize) -> Option<usize> {
+    /// Map a cursor position (over selectable items only) to the polytope index it points at.
+    fn picker_polytope_at(&self, cursor: usize) -> Option<usize> {
         let mut seen = 0usize;
         for row in &self.picker_rows {
             if let PickerRow::Item(i) = row {
@@ -122,7 +122,7 @@ impl App {
         None
     }
 
-    /// Open the picker with the cursor resting on the currently selected shape.
+    /// Open the picker with the cursor resting on the currently selected polytope.
     fn open_picker(&mut self) {
         let mut seen = 0usize;
         for row in &self.picker_rows {
@@ -146,9 +146,9 @@ impl App {
         self.picker_cursor = (self.picker_cursor as isize + delta).rem_euclid(n as isize) as usize;
     }
 
-    /// Confirm the picker: select the shape under the cursor and close.
+    /// Confirm the picker: select the polytope under the cursor and close.
     fn confirm_picker(&mut self) {
-        if let Some(i) = self.picker_shape_at(self.picker_cursor) {
+        if let Some(i) = self.picker_polytope_at(self.picker_cursor) {
             self.index = i;
             self.reset_spin();
         }

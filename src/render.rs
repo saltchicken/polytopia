@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 const CAMERA_4D: f64 = 4.0;
 /// Camera distance for the 3D -> 2D projection.
 const CAMERA_3D: f64 = 5.0;
-/// Half-extent of the world-space viewport used to fit the shape on screen.
+/// Half-extent of the world-space viewport used to fit the polytope on screen.
 const WORLD_HALF: f64 = 6.0;
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
@@ -35,7 +35,7 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
         poly.name, dim
     ));
 
-    // Fit the shape to the inner area (inside the border) while preserving aspect ratio so it is
+    // Fit the polytope to the inner area (inside the border) while preserving aspect ratio so it is
     // not stretched on non-square terminals.
     let inner = block.inner(area);
     let aspect = (inner.width as f64).max(1.0) / (inner.height as f64).max(1.0);
@@ -71,8 +71,8 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
     frame.render_widget(canvas, area);
 }
 
-/// Render the shape-picker overlay: all shapes grouped by dimension, with the current shape
-/// marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
+/// Render the polytope-picker overlay: all polytopes grouped by dimension, with the current
+/// polytope marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
 pub fn draw_picker(
     frame: &mut Frame,
     area: Rect,
@@ -86,7 +86,7 @@ pub fn draw_picker(
     // Every span pins an explicit foreground *and* background. Relying on ratatui's default
     // (`Color::Reset`) would make a cell fall back to the terminal's ambient color — which, in
     // these rows, is being set by the cyan wireframe drawn behind the modal — so the text would
-    // appear tinted by the shape. An explicit `bg(Color::Black)` also keeps the modal opaque.
+    // appear tinted by the polytope. An explicit `bg(Color::Black)` also keeps the modal opaque.
     let mut item_seen = 0usize;
     let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 1);
     for row in rows {
@@ -138,7 +138,7 @@ pub fn draw_picker(
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Choose shape ")
+        .title(" Choose polytope ")
         .style(Style::default().fg(Color::Gray).bg(Color::Black));
 
     // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn

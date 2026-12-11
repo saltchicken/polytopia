@@ -1,11 +1,11 @@
-//! Concrete polytopes: a small library of regular 3D and 4D shapes.
+//! Concrete polytopes: a small library of regular 3D and 4D polytopes.
 //!
-//! A [`Polytope`] is pure data — a name, its vertices (in 4D; 3D shapes simply have `w == 0`),
+//! A [`Polytope`] is pure data — a name, its vertices (in 4D; 3D polytopes simply have `w == 0`),
 //! and the edges connecting them. Edges are *derived* from the vertices: for every regular
 //! polytope the edges are exactly the pairs of vertices at the minimum pairwise distance, so we
-//! don't hand-list them. Adding a new shape is therefore just "give me the vertices".
+//! don't hand-list them. Adding a new polytope is therefore just "give me the vertices".
 //!
-//! The shapes themselves live in submodules grouped by family: [`platonic`] (the 3D Platonic
+//! The polytopes themselves live in submodules grouped by family: [`platonic`] (the 3D Platonic
 //! solids) and [`regular4d`] (the regular polychora).
 
 mod platonic;
@@ -21,12 +21,13 @@ pub struct Polytope {
     pub edges: Vec<(usize, usize)>,
 }
 
-/// A single row in the shape picker: either a non-selectable section header or a selectable shape.
+/// A single row in the polytope picker: either a non-selectable section header or a selectable
+/// polytope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerRow {
     /// A section header (e.g. "3D — Platonic solids"). Not selectable.
     Header(&'static str),
-    /// A selectable shape, referenced by its index into the `polytopes` slice.
+    /// A selectable polytope, referenced by its index into the `polytopes` slice.
     Item(usize),
 }
 
@@ -41,7 +42,7 @@ impl Polytope {
         }
     }
 
-    /// True if every vertex lies in the `w == 0` hyperplane (i.e. it is a 3D shape).
+    /// True if every vertex lies in the `w == 0` hyperplane (i.e. it is a 3D polytope).
     pub fn is_3d(&self) -> bool {
         self.vertices.iter().all(|v| v.w.abs() < 1e-9)
     }
@@ -61,8 +62,8 @@ impl Polytope {
         ]
     }
 
-    /// Build the shape-picker rows: every shape grouped by dimension (all 3D shapes first, then
-    /// all 4D shapes), preserving original order within each group and inserting a
+    /// Build the polytope-picker rows: every polytope grouped by dimension (all 3D polytopes
+    /// first, then all 4D polytopes), preserving original order within each group and inserting a
     /// [`PickerRow::Header`] before each non-empty group.
     pub fn picker_rows(polytopes: &[Polytope]) -> Vec<PickerRow> {
         let groups: [(&'static str, bool); 2] = [
@@ -186,7 +187,7 @@ mod tests {
         let all = Polytope::all();
         let rows = Polytope::picker_rows(&all);
 
-        // One header per non-empty dimension group, plus one row per shape.
+        // One header per non-empty dimension group, plus one row per polytope.
         assert_eq!(
             rows.len(),
             all.len() + 2,
@@ -203,7 +204,7 @@ mod tests {
             "row {second_header} should be the 4D group header"
         );
 
-        // Every shape appears exactly once as an Item, with a valid index.
+        // Every polytope appears exactly once as an Item, with a valid index.
         let items: Vec<usize> = rows
             .iter()
             .filter_map(|r| match r {
@@ -214,24 +215,24 @@ mod tests {
         assert_eq!(
             items.len(),
             all.len(),
-            "every shape must be selectable exactly once"
+            "every polytope must be selectable exactly once"
         );
         let mut sorted = items.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..all.len()).collect::<Vec<_>>());
 
-        // All 3D shapes come before the second header; all 4D shapes come after it.
+        // All 3D polytopes come before the second header; all 4D polytopes come after it.
         for (pos, row) in rows.iter().enumerate() {
             if let PickerRow::Item(i) = row {
                 if all[*i].is_3d() {
                     assert!(
                         pos < second_header,
-                        "3D shape at row {pos} should be in the first group"
+                        "3D polytope at row {pos} should be in the first group"
                     );
                 } else {
                     assert!(
                         pos > second_header,
-                        "4D shape at row {pos} should be in the second group"
+                        "4D polytope at row {pos} should be in the second group"
                     );
                 }
             }

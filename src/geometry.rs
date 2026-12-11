@@ -1,7 +1,7 @@
 //! Pure 4D geometry: points, plane rotations, and two-stage perspective projection.
 //!
 //! Everything lives in 4D ([`Vec4`]). A "3D" polytope is simply one whose vertices all have
-//! `w == 0`. Rendering any shape uses the same pipeline:
+//! `w == 0`. Rendering any polytope uses the same pipeline:
 //!
 //!   rotate in 4D  ->  perspective-project 4D -> 3D  ->  perspective-project 3D -> 2D
 //!

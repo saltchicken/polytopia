@@ -31,9 +31,19 @@ pub enum PickerRow {
     Item(usize),
 }
 
+/// Circumradius every polytope is normalized to. Polytopes are defined in their natural
+/// coordinate systems (unit radius for the 600-cell, √8 radius for the 120-cell, etc.); rescaling
+/// them all to one common radius keeps every shape at a consistent on-screen size — otherwise the
+/// 120-cell (radius √8 ≈ 2.83) would clip the fixed `render::WORLD_HALF` viewport and the 5-cell /
+/// 600-cell (radius ~1) would look tiny next to the tesseract (radius 2). Radius 2 matches the
+/// largest polytope that already fits the viewport, so nothing clips after rescaling.
+const TARGET_RADIUS: f64 = 2.0;
+
 impl Polytope {
-    /// Build a polytope from its vertices, deriving the edges automatically.
+    /// Build a polytope from its vertices: normalize them to [`TARGET_RADIUS`] and derive the
+    /// edges automatically.
     pub fn new(name: &'static str, vertices: Vec<Vec4>) -> Self {
+        let vertices = normalize_radius(vertices);
         let edges = derive_edges(&vertices);
         Self {
             name,
@@ -59,6 +69,8 @@ impl Polytope {
             Self::cell(),
             Self::five_cell(),
             Self::twenty_four_cell(),
+            Self::cell_600(),
+            Self::cell_120(),
         ]
     }
 
@@ -94,6 +106,21 @@ fn dist(a: &Vec4, b: &Vec4) -> f64 {
     let dz = a.z - b.z;
     let dw = a.w - b.w;
     (dx * dx + dy * dy + dz * dz + dw * dw).sqrt()
+}
+
+/// Rescale `vertices` so their maximum distance from the origin is exactly [`TARGET_RADIUS`]. A
+/// uniform scale preserves the shape and its edge structure (the min-pairwise-distance pairs), so
+/// it does not change which edges are derived.
+fn normalize_radius(vertices: Vec<Vec4>) -> Vec<Vec4> {
+    let max_r = vertices.iter().map(|v| (*v).norm()).fold(0.0, f64::max);
+    if max_r <= 0.0 {
+        return vertices;
+    }
+    let k = TARGET_RADIUS / max_r;
+    vertices
+        .into_iter()
+        .map(|v| Vec4::new(v.x * k, v.y * k, v.z * k, v.w * k))
+        .collect()
 }
 
 /// Derive the edges of a regular polytope from its vertices: connect every pair of vertices
@@ -141,7 +168,7 @@ mod tests {
     #[test]
     fn vertex_and_edge_counts() {
         // (name, vertices, edges) for each regular polytope.
-        let expected: [(&str, usize, usize); 9] = [
+        let expected: [(&str, usize, usize); 11] = [
             ("tetrahedron", 4, 6),
             ("cube", 8, 12),
             ("octahedron", 6, 12),
@@ -151,6 +178,8 @@ mod tests {
             ("16-cell", 8, 24),
             ("5-cell", 5, 10),
             ("24-cell", 24, 96),
+            ("600-cell", 120, 720),
+            ("120-cell", 600, 1200),
         ];
         for poly in Polytope::all() {
             check_valid(&poly);
@@ -178,6 +207,67 @@ mod tests {
                 poly.edges.len(),
                 "{} has duplicate edges",
                 poly.name
+            );
+        }
+    }
+
+    #[test]
+    fn vertices_are_distinct() {
+        for poly in Polytope::all() {
+            let v = &poly.vertices;
+            for i in 0..v.len() {
+                for j in (i + 1)..v.len() {
+                    assert!(
+                        dist(&v[i], &v[j]) > 1e-6,
+                        "{}: vertices {} and {} coincide",
+                        poly.name,
+                        i,
+                        j
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_vertices_have_equal_degree() {
+        // Regular polytopes are vertex-transitive, so every vertex touches the same number of
+        // edges. This catches a malformed (non-regular) vertex set, e.g. from a bad permutation
+        // orbit in the 600-cell / 120-cell constructors.
+        for poly in Polytope::all() {
+            let n = poly.vertices.len();
+            let mut degree = vec![0usize; n];
+            for (a, b) in &poly.edges {
+                degree[*a] += 1;
+                degree[*b] += 1;
+            }
+            let first = degree[0];
+            assert!(
+                degree.iter().all(|&d| d == first),
+                "{}: vertex degrees not uniform (expected {} each): {:?}",
+                poly.name,
+                first,
+                degree
+            );
+        }
+    }
+
+    #[test]
+    fn all_polytopes_normalized_to_target_radius() {
+        // Every polytope is rescaled to a common circumradius so they render at a consistent size
+        // and none (e.g. the √8-radius 120-cell) clips the fixed viewport.
+        for poly in Polytope::all() {
+            let max_r = poly
+                .vertices
+                .iter()
+                .map(|v| (*v).norm())
+                .fold(0.0, f64::max);
+            assert!(
+                (max_r - TARGET_RADIUS).abs() < 1e-9,
+                "{}: circumradius {} != target {}",
+                poly.name,
+                max_r,
+                TARGET_RADIUS
             );
         }
     }

@@ -417,6 +417,60 @@ pub fn pentagonal_antiprism() -> Polytope {
     Polytope::new_with_family("pentagonal antiprism", Family::Archimedean, v)
 }
 
+/// Triangular prism: 6 vertices, 9 edges, degree 3.
+pub fn triangular_prism() -> Polytope {
+    let r = 1.0_f64;
+    let h = 2.0 * (std::f64::consts::PI / 3.0).sin(); // = √3, side length of unit-circumradius triangle
+    let mut v = Vec::new();
+    for k in 0..3 {
+        let a = 2.0 * std::f64::consts::PI * k as f64 / 3.0;
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), h / 2.0, 0.0));
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), -h / 2.0, 0.0));
+    }
+    Polytope::new_with_family("triangular prism", Family::Archimedean, v)
+}
+
+/// Square antiprism: 8 vertices, 16 edges, degree 4.
+pub fn square_antiprism() -> Polytope {
+    let r = 1.0_f64;
+    let h = 2.0_f64.sqrt().sqrt(); // = 2^(1/4), height for unit-circumradius regular square antiprism
+    let mut v = Vec::new();
+    for k in 0..4 {
+        let a = 2.0 * std::f64::consts::PI * k as f64 / 4.0;
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), h / 2.0, 0.0));
+        let b = a + std::f64::consts::PI / 4.0; // rotate bottom ring by 45°
+        v.push(Vec4::new(r * b.cos(), r * b.sin(), -h / 2.0, 0.0));
+    }
+    Polytope::new_with_family("square antiprism", Family::Archimedean, v)
+}
+
+/// Hexagonal prism: 12 vertices, 18 edges, degree 3.
+pub fn hexagonal_prism() -> Polytope {
+    let r = 1.0_f64;
+    let h = 2.0 * (std::f64::consts::PI / 6.0).sin(); // = 1, side length of unit-circumradius hexagon
+    let mut v = Vec::new();
+    for k in 0..6 {
+        let a = 2.0 * std::f64::consts::PI * k as f64 / 6.0;
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), h / 2.0, 0.0));
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), -h / 2.0, 0.0));
+    }
+    Polytope::new_with_family("hexagonal prism", Family::Archimedean, v)
+}
+
+/// Hexagonal antiprism: 12 vertices, 24 edges, degree 4.
+pub fn hexagonal_antiprism() -> Polytope {
+    let r = 1.0_f64;
+    let h = (3.0_f64.sqrt() - 1.0).sqrt(); // = √(√3−1), height for unit-circumradius regular hexagonal antiprism
+    let mut v = Vec::new();
+    for k in 0..6 {
+        let a = 2.0 * std::f64::consts::PI * k as f64 / 6.0;
+        v.push(Vec4::new(r * a.cos(), r * a.sin(), h / 2.0, 0.0));
+        let b = a + std::f64::consts::PI / 6.0; // rotate bottom ring by 30°
+        v.push(Vec4::new(r * b.cos(), r * b.sin(), -h / 2.0, 0.0));
+    }
+    Polytope::new_with_family("hexagonal antiprism", Family::Archimedean, v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,6 +533,10 @@ mod tests {
         );
         check("pentagonal prism", &pentagonal_prism(), 10, 15, 3);
         check("pentagonal antiprism", &pentagonal_antiprism(), 10, 20, 4);
+        check("triangular prism", &triangular_prism(), 6, 9, 3);
+        check("square antiprism", &square_antiprism(), 8, 16, 4);
+        check("hexagonal prism", &hexagonal_prism(), 12, 18, 3);
+        check("hexagonal antiprism", &hexagonal_antiprism(), 12, 24, 4);
     }
 
     #[test]
@@ -497,6 +555,10 @@ mod tests {
             truncated_icosidodecahedron(),
             pentagonal_prism(),
             pentagonal_antiprism(),
+            triangular_prism(),
+            square_antiprism(),
+            hexagonal_prism(),
+            hexagonal_antiprism(),
         ];
         for p in &solids {
             assert!(p.is_3d(), "{} should be 3D", p.name);

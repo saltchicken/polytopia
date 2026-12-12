@@ -113,6 +113,11 @@ impl Polytope {
         v.push(archimedean::truncated_icosidodecahedron());
         v.push(archimedean::pentagonal_prism());
         v.push(archimedean::pentagonal_antiprism());
+        // 4 additional prisms/antiprisms
+        v.push(archimedean::triangular_prism());
+        v.push(archimedean::square_antiprism());
+        v.push(archimedean::hexagonal_prism());
+        v.push(archimedean::hexagonal_antiprism());
         // 6 regular polychora
         v.push(Self::tesseract());
         v.push(Self::cell());
@@ -125,6 +130,20 @@ impl Polytope {
         v.push(Self::octahedral_prism());
         v.push(Self::dodecahedral_prism());
         v.push(Self::icosahedral_prism());
+        // 13 uniform polychora: prisms over the Archimedean solids
+        v.push(Self::truncated_tetrahedral_prism());
+        v.push(Self::cuboctahedral_prism());
+        v.push(Self::truncated_cubic_prism());
+        v.push(Self::truncated_octahedral_prism());
+        v.push(Self::rhombicuboctahedral_prism());
+        v.push(Self::truncated_cuboctahedral_prism());
+        v.push(Self::icosidodecahedral_prism());
+        v.push(Self::truncated_dodecahedral_prism());
+        v.push(Self::truncated_icosahedral_prism());
+        v.push(Self::rhombicosidodecahedral_prism());
+        v.push(Self::truncated_icosidodecahedral_prism());
+        v.push(Self::pentagonal_prismatic_prism());
+        v.push(Self::pentagonal_antiprismatic_prism());
         v
     }
 
@@ -221,7 +240,7 @@ mod tests {
     #[test]
     fn vertex_and_edge_counts() {
         // (name, vertices, edges) for each polytope.
-        let expected: [(&str, usize, usize); 28] = [
+        let expected: [(&str, usize, usize); 45] = [
             ("tetrahedron", 4, 6),
             ("cube", 8, 12),
             ("octahedron", 6, 12),
@@ -240,6 +259,10 @@ mod tests {
             ("truncated icosidodecahedron", 120, 180),
             ("pentagonal prism", 10, 15),
             ("pentagonal antiprism", 10, 20),
+            ("triangular prism", 6, 9),
+            ("square antiprism", 8, 16),
+            ("hexagonal prism", 12, 18),
+            ("hexagonal antiprism", 12, 24),
             ("tesseract", 16, 32),
             ("16-cell", 8, 24),
             ("5-cell", 5, 10),
@@ -250,9 +273,22 @@ mod tests {
             ("octahedral prism", 12, 30),
             ("dodecahedral prism", 40, 80),
             ("icosahedral prism", 24, 72),
+            ("truncated tetrahedral prism", 24, 48),
+            ("cuboctahedral prism", 24, 60),
+            ("truncated cubic prism", 48, 96),
+            ("truncated octahedral prism", 48, 96),
+            ("rhombicuboctahedral prism", 48, 120),
+            ("truncated cuboctahedral prism", 96, 192),
+            ("icosidodecahedral prism", 60, 150),
+            ("truncated dodecahedral prism", 120, 240),
+            ("truncated icosahedral prism", 120, 240),
+            ("rhombicosidodecahedral prism", 120, 300),
+            ("truncated icosidodecahedral prism", 240, 480),
+            ("pentagonal prismatic prism", 20, 40),
+            ("pentagonal antiprismatic prism", 20, 50),
         ];
         let all = Polytope::all();
-        assert_eq!(all.len(), 28, "expected 28 polytopes");
+        assert_eq!(all.len(), 45, "expected 45 polytopes");
         for poly in &all {
             check_valid(poly);
             let e = expected

@@ -68,9 +68,12 @@ pub fn draw_polytope(
                 let color = shade((z1 + z2) / 2.0, min_depth, max_depth);
                 ctx.draw(&CanvasLine::new(x1, y1, x2, y2, color));
             }
-            // Vertices as bright dots on top of the edges.
-            let vertex_pts: Vec<(f64, f64)> = points.iter().map(|p| (p.0, p.1)).collect();
-            ctx.draw(&Points::new(&vertex_pts, Color::White));
+            // Vertices as dots on top of the edges, shaded by their own depth so they
+            // match the surrounding edge color instead of a distinct white.
+            for (x, y, z) in &points {
+                let color = shade(*z, min_depth, max_depth);
+                ctx.draw(&Points::new(&[(*x, *y)], color));
+            }
         });
 
     frame.render_widget(canvas, area);

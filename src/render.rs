@@ -50,11 +50,12 @@ pub fn draw_polytope(
         Block::default()
     };
 
-    // Fit the polytope to the inner area (inside the border) while preserving aspect ratio so it is
-    // not stretched on non-square terminals. Zoom scales the viewport half-extent: >1 magnifies.
+    // Fit the polytope to the inner area (inside the border) with a fixed 1:1 aspect ratio so it
+    // keeps its true proportions on any terminal shape and is never stretched. Zoom scales the
+    // viewport half-extent: >1 magnifies.
     let inner = block.inner(area);
     let world_half = WORLD_HALF / zoom;
-    let (x_bounds, y_bounds) = viewport_bounds(inner.width, inner.height, world_half);
+    let (x_bounds, y_bounds) = viewport_bounds(world_half);
 
     let canvas = Canvas::default()
         .x_bounds(x_bounds)
@@ -83,21 +84,12 @@ pub fn draw_polytope(
     }
 }
 
-/// Compute the world-space x/y bounds for `area` given a viewport half-extent, preserving the
-/// terminal's aspect ratio so the polytope is not stretched on non-square terminals.
-fn viewport_bounds(width: u16, height: u16, world_half: f64) -> ([f64; 2], [f64; 2]) {
-    let aspect = (width as f64).max(1.0) / (height as f64).max(1.0);
-    if aspect >= 1.0 {
-        (
-            [-world_half * aspect, world_half * aspect],
-            [-world_half, world_half],
-        )
-    } else {
-        (
-            [-world_half, world_half],
-            [-world_half / aspect, world_half / aspect],
-        )
-    }
+/// Compute the world-space x/y bounds for a viewport with a fixed 1:1 aspect ratio. Both axes use
+/// the same half-extent so the polytope keeps its true proportions on any terminal shape — it is
+/// never stretched to fill a wide or tall window.
+fn viewport_bounds(world_half: f64) -> ([f64; 2], [f64; 2]) {
+    let bounds = [-world_half, world_half];
+    (bounds, bounds)
 }
 
 /// Draw a small "PAUSED" indicator near the top-center of `area`, readable over the wireframe.
@@ -219,7 +211,7 @@ mod tests {
 
     #[test]
     fn square_area_is_symmetric() {
-        let (xb, yb) = viewport_bounds(80, 80, 3.0);
+        let (xb, yb) = viewport_bounds(3.0);
         assert_eq!(xb, [-3.0, 3.0]);
         assert_eq!(yb, [-3.0, 3.0]);
     }
@@ -227,32 +219,26 @@ mod tests {
     #[test]
     fn zoom_in_shrinks_viewport() {
         // A smaller world_half (zoomed in) yields a tighter viewport on both axes.
-        let (_, yb_far) = viewport_bounds(80, 80, 3.0);
-        let (_, yb_near) = viewport_bounds(80, 80, 1.5);
+        let (_, yb_far) = viewport_bounds(3.0);
+        let (_, yb_near) = viewport_bounds(1.5);
         assert!(yb_near[0] > yb_far[0] && yb_near[1] < yb_far[1]);
     }
 
     #[test]
-    fn wide_area_stretches_x() {
-        // Aspect 2: x bounds scale by the aspect ratio, y stays at the half-extent.
-        let (xb, yb) = viewport_bounds(160, 80, 3.0);
-        assert_eq!(yb, [-3.0, 3.0]);
-        assert_eq!(xb, [-6.0, 6.0]);
-    }
-
-    #[test]
-    fn tall_area_stretches_y() {
-        // Aspect 0.5: y bounds scale by the inverse aspect ratio, x stays at the half-extent.
-        let (xb, yb) = viewport_bounds(40, 80, 3.0);
+    fn aspect_ratio_is_always_1_to_1() {
+        // The bounds are square and independent of the terminal's width/height, so a wide or tall
+        // window never stretches the polytope.
+        let (xb, yb) = viewport_bounds(3.0);
+        assert_eq!(xb, yb);
         assert_eq!(xb, [-3.0, 3.0]);
-        assert_eq!(yb, [-6.0, 6.0]);
     }
 
     #[test]
-    fn degenerate_size_is_clamped() {
-        // Zero width/height must not divide by zero; aspect falls back to >= 1.
-        let (xb, yb) = viewport_bounds(0, 0, 3.0);
+    fn bounds_are_finite() {
+        // Any finite half-extent yields finite, symmetric bounds.
+        let (xb, yb) = viewport_bounds(2.5);
         assert!(xb[0].is_finite() && xb[1].is_finite());
         assert!(yb[0].is_finite() && yb[1].is_finite());
+        assert_eq!(xb, yb);
     }
 }

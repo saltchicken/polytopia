@@ -33,14 +33,16 @@ pub enum Family {
     UniformPolychoron,
 }
 
-/// A single row in the polytope picker: either a non-selectable section header or a selectable
-/// polytope.
+/// A single tab in the polytope picker: one family's section, shown as its own view.
+/// The user tabs between sections; within a tab they scroll over `items`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PickerRow {
-    /// A section header (e.g. "3D — Platonic solids"). Not selectable.
-    Header(&'static str),
-    /// A selectable polytope, referenced by its index into the `polytopes` slice.
-    Item(usize),
+pub struct PickerTab {
+    /// The full section label (e.g. "3D — Platonic solids"), shown as the active tab's header.
+    pub label: &'static str,
+    /// A short label (e.g. "Platonic") used in the tab bar so it fits narrow terminals.
+    pub short: &'static str,
+    /// Selectable polytopes in this tab, as indices into the `polytopes` slice.
+    pub items: Vec<usize>,
 }
 
 /// Circumradius every polytope is normalized to. Polytopes are defined in their natural
@@ -128,30 +130,39 @@ impl Polytope {
         v
     }
 
-    /// Build the polytope-picker rows: every polytope grouped by family (Platonic, Archimedean,
-    /// Polychora), preserving original order within each group and inserting a
-    /// [`PickerRow::Header`] before each non-empty group.
-    pub fn picker_rows(polytopes: &[Polytope]) -> Vec<PickerRow> {
-        let groups: [(&'static str, Family); 4] = [
-            ("3D — Platonic solids", Family::Platonic),
-            ("3D — Archimedean solids", Family::Archimedean),
-            ("4D — Regular polychora", Family::Polychoron),
-            ("4D — Uniform polychora", Family::UniformPolychoron),
+    /// Build the polytope-picker tabs: one tab per family (Platonic, Archimedean, Polychora,
+    /// Uniform polychora), preserving original order within each group. Empty families are
+    /// omitted so every tab has at least one selectable item.
+    pub fn picker_tabs(polytopes: &[Polytope]) -> Vec<PickerTab> {
+        let groups: [(&'static str, &'static str, Family); 4] = [
+            ("3D — Platonic solids", "Platonic", Family::Platonic),
+            (
+                "3D — Archimedean solids",
+                "Archimedean",
+                Family::Archimedean,
+            ),
+            ("4D — Regular polychora", "Polychora", Family::Polychoron),
+            (
+                "4D — Uniform polychora",
+                "Uniform",
+                Family::UniformPolychoron,
+            ),
         ];
-        let mut rows = Vec::new();
-        for (label, family) in groups {
+        let mut tabs = Vec::new();
+        for (label, short, family) in groups {
             let items: Vec<usize> = (0..polytopes.len())
                 .filter(|&i| polytopes[i].family == family)
                 .collect();
             if items.is_empty() {
                 continue;
             }
-            rows.push(PickerRow::Header(label));
-            for i in items {
-                rows.push(PickerRow::Item(i));
-            }
+            tabs.push(PickerTab {
+                label,
+                short,
+                items,
+            });
         }
-        rows
+        tabs
     }
 }
 
@@ -351,16 +362,12 @@ mod tests {
     }
 
     #[test]
-    fn picker_rows_group_by_family() {
+    fn picker_tabs_group_by_family() {
         let all = Polytope::all();
-        let rows = Polytope::picker_rows(&all);
+        let tabs = Polytope::picker_tabs(&all);
 
-        // One header per non-empty family group (4 groups), plus one row per polytope.
-        assert_eq!(
-            rows.len(),
-            all.len() + 4,
-            "expected a header for each family group"
-        );
+        // One tab per non-empty family group (4 groups).
+        assert_eq!(tabs.len(), 4, "expected a tab for each family group");
 
         let count = |f: Family| all.iter().filter(|p| p.family == f).count();
         let n_platonic = count(Family::Platonic);
@@ -368,28 +375,14 @@ mod tests {
         let n_polychoron = count(Family::Polychoron);
         let n_uniform = count(Family::UniformPolychoron);
 
-        // Header positions: each non-empty group is preceded by exactly one header.
-        let h1 = 0;
-        let h2 = h1 + 1 + n_platonic;
-        let h3 = h2 + 1 + n_archimedean;
-        let h4 = h3 + 1 + n_polychoron;
+        // Tab order and sizes match the family groups.
+        assert_eq!(tabs[0].items.len(), n_platonic);
+        assert_eq!(tabs[1].items.len(), n_archimedean);
+        assert_eq!(tabs[2].items.len(), n_polychoron);
+        assert_eq!(tabs[3].items.len(), n_uniform);
 
-        // All four group headers are present.
-        for h in [h1, h2, h3, h4] {
-            assert!(
-                matches!(rows[h], PickerRow::Header(_)),
-                "row {h} should be a group header"
-            );
-        }
-
-        // Every polytope appears exactly once as an Item, with a valid index.
-        let items: Vec<usize> = rows
-            .iter()
-            .filter_map(|r| match r {
-                PickerRow::Item(i) => Some(*i),
-                _ => None,
-            })
-            .collect();
+        // Every polytope appears exactly once across all tabs, with a valid index.
+        let items: Vec<usize> = tabs.iter().flat_map(|t| &t.items).copied().collect();
         assert_eq!(
             items.len(),
             all.len(),
@@ -399,16 +392,20 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(sorted, (0..all.len()).collect::<Vec<_>>());
 
-        // Each family's items sit strictly between its own header and the next one.
-        for (pos, row) in rows.iter().enumerate() {
-            if let PickerRow::Item(i) = row {
-                match all[*i].family {
-                    Family::Platonic => assert!(pos > h1 && pos < h2),
-                    Family::Archimedean => assert!(pos > h2 && pos < h3),
-                    Family::Polychoron => assert!(pos > h3 && pos < h4),
-                    Family::UniformPolychoron => assert!(pos > h4),
-                }
-            }
+        // Each tab's items all belong to that tab's family.
+        let families = [
+            Family::Platonic,
+            Family::Archimedean,
+            Family::Polychoron,
+            Family::UniformPolychoron,
+        ];
+        for (tab, family) in tabs.iter().zip(families) {
+            assert!(
+                tab.items.iter().all(|&i| all[i].family == family),
+                "tab \"{}\" must contain only {:?} polytopes",
+                tab.label,
+                family
+            );
         }
 
         // All four groups are non-empty.

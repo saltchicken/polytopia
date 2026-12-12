@@ -7,7 +7,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::DefaultTerminal;
 
 use crate::geometry::{Plane, Rotation};
-use crate::polytopes::{PickerRow, Polytope};
+use crate::polytopes::{PickerTab, Polytope};
 use crate::render;
 
 /// Frame interval for the animation loop (~60 fps).
@@ -33,10 +33,12 @@ struct App {
     scale: f64,
     /// Whether the polytope-picker overlay is open.
     picker_open: bool,
-    /// Cursor position over the picker's selectable items (headers are skipped).
+    /// The active picker tab (one per family section).
+    picker_tab: usize,
+    /// Cursor position over the active tab's selectable items.
     picker_cursor: usize,
-    /// The picker rows (grouped by dimension), computed once at startup.
-    picker_rows: Vec<PickerRow>,
+    /// The picker tabs (one per family), computed once at startup.
+    picker_tabs: Vec<PickerTab>,
     /// Whether the window chrome (border + hotkey-hint title) is shown. Off by default;
     /// toggled live with `b`.
     show_chrome: bool,
@@ -50,7 +52,7 @@ struct App {
 impl App {
     fn new() -> Self {
         let polytopes = Polytope::all();
-        let picker_rows = Polytope::picker_rows(&polytopes);
+        let picker_tabs = Polytope::picker_tabs(&polytopes);
         let mut app = Self {
             polytopes,
             index: 0,
@@ -59,8 +61,9 @@ impl App {
             speeds: [0.6, 1.0],
             scale: 1.0,
             picker_open: false,
+            picker_tab: 0,
             picker_cursor: 0,
-            picker_rows,
+            picker_tabs,
             show_chrome: false,
             paused: false,
             zoom: 1.0,
@@ -113,50 +116,58 @@ impl App {
         self.reset_spin();
     }
 
-    /// Number of selectable polytopes in the picker (rows that are [`PickerRow::Item`]).
+    /// Number of selectable items in the active tab.
     fn picker_item_count(&self) -> usize {
-        self.picker_rows
-            .iter()
-            .filter(|r| matches!(r, PickerRow::Item(_)))
-            .count()
+        self.picker_tabs
+            .get(self.picker_tab)
+            .map(|t| t.items.len())
+            .unwrap_or(0)
     }
 
-    /// Map a cursor position (over selectable items only) to the polytope index it points at.
+    /// Map a cursor position (within the active tab) to the polytope index it points at.
     fn picker_polytope_at(&self, cursor: usize) -> Option<usize> {
-        let mut seen = 0usize;
-        for row in &self.picker_rows {
-            if let PickerRow::Item(i) = row {
-                if seen == cursor {
-                    return Some(*i);
-                }
-                seen += 1;
-            }
-        }
-        None
+        self.picker_tabs
+            .get(self.picker_tab)?
+            .items
+            .get(cursor)
+            .copied()
     }
 
-    /// Open the picker with the cursor resting on the currently selected polytope.
+    /// Open the picker on the tab that contains the currently selected polytope, with the
+    /// cursor resting on that polytope.
     fn open_picker(&mut self) {
-        let mut seen = 0usize;
-        for row in &self.picker_rows {
-            if let PickerRow::Item(i) = row {
-                if *i == self.index {
-                    self.picker_cursor = seen;
-                    break;
-                }
-                seen += 1;
+        for (tab_idx, tab) in self.picker_tabs.iter().enumerate() {
+            if let Some(pos) = tab.items.iter().position(|&i| i == self.index) {
+                self.picker_tab = tab_idx;
+                self.picker_cursor = pos;
+                break;
             }
         }
         self.picker_open = true;
     }
 
-    /// Move the picker cursor by `delta` (wrapping over selectable items).
+    /// Move the picker cursor by `delta` (wrapping within the active tab's items).
     fn move_picker(&mut self, delta: isize) {
         let n = self.picker_item_count();
         if n == 0 {
             return;
         }
         self.picker_cursor = (self.picker_cursor as isize + delta).rem_euclid(n as isize) as usize;
+    }
+
+    /// Switch to the next/previous tab (wrapping over all tabs), keeping the cursor in range.
+    fn switch_tab(&mut self, delta: isize) {
+        let n = self.picker_tabs.len();
+        if n == 0 {
+            return;
+        }
+        self.picker_tab = (self.picker_tab as isize + delta).rem_euclid(n as isize) as usize;
+        let count = self.picker_item_count();
+        self.picker_cursor = if count == 0 {
+            0
+        } else {
+            self.picker_cursor % count
+        };
     }
 
     /// Confirm the picker: select the polytope under the cursor and close.
@@ -195,6 +206,8 @@ impl App {
             KeyCode::Esc => self.picker_open = false,
             KeyCode::Up | KeyCode::Char('k') => self.move_picker(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_picker(1),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => self.switch_tab(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.switch_tab(1),
             KeyCode::Enter => self.confirm_picker(),
             _ => {}
         }
@@ -224,7 +237,8 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
                     frame,
                     area,
                     &app.polytopes,
-                    &app.picker_rows,
+                    &app.picker_tabs,
+                    app.picker_tab,
                     app.picker_cursor,
                     app.index,
                 );

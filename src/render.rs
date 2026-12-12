@@ -18,8 +18,17 @@ const WORLD_HALF: f64 = 3.0;
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
 /// When `chrome` is true the window border and the hotkey-hint title are drawn; otherwise the
-/// polytope fills the whole area with no surrounding chrome.
-pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotation, chrome: bool) {
+/// polytope fills the whole area with no surrounding chrome. `zoom` scales the viewport (>1
+/// magnifies, <1 shrinks), and when `paused` a small "PAUSED" badge is drawn over the scene.
+pub fn draw_polytope(
+    frame: &mut Frame,
+    area: Rect,
+    poly: &Polytope,
+    rot: &Rotation,
+    chrome: bool,
+    zoom: f64,
+    paused: bool,
+) {
     // Project every vertex to the screen; keep the depth for shading.
     let points: Vec<(f64, f64, f64)> = poly
         .vertices
@@ -34,7 +43,7 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
     let dim = if poly.is_3d() { "3D" } else { "4D" };
     let block = if chrome {
         Block::default().borders(Borders::ALL).title(format!(
-            " {}  ·  {}   ↑↓: speed   [ ]: cycle   /: pick   b: border   q: quit ",
+            " {}  ·  {}   ↑↓: speed   +/-: zoom   [ ]: cycle   /: pick   space: pause   b: border   q: quit ",
             poly.name, dim
         ))
     } else {
@@ -42,20 +51,10 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
     };
 
     // Fit the polytope to the inner area (inside the border) while preserving aspect ratio so it is
-    // not stretched on non-square terminals.
+    // not stretched on non-square terminals. Zoom scales the viewport half-extent: >1 magnifies.
     let inner = block.inner(area);
-    let aspect = (inner.width as f64).max(1.0) / (inner.height as f64).max(1.0);
-    let (x_bounds, y_bounds) = if aspect >= 1.0 {
-        (
-            [-WORLD_HALF * aspect, WORLD_HALF * aspect],
-            [-WORLD_HALF, WORLD_HALF],
-        )
-    } else {
-        (
-            [-WORLD_HALF, WORLD_HALF],
-            [-WORLD_HALF / aspect, WORLD_HALF / aspect],
-        )
-    };
+    let world_half = WORLD_HALF / zoom;
+    let (x_bounds, y_bounds) = viewport_bounds(inner.width, inner.height, world_half);
 
     let canvas = Canvas::default()
         .x_bounds(x_bounds)
@@ -75,6 +74,41 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
         });
 
     frame.render_widget(canvas, area);
+
+    if paused {
+        draw_paused_badge(frame, inner);
+    }
+}
+
+/// Compute the world-space x/y bounds for `area` given a viewport half-extent, preserving the
+/// terminal's aspect ratio so the polytope is not stretched on non-square terminals.
+fn viewport_bounds(width: u16, height: u16, world_half: f64) -> ([f64; 2], [f64; 2]) {
+    let aspect = (width as f64).max(1.0) / (height as f64).max(1.0);
+    if aspect >= 1.0 {
+        (
+            [-world_half * aspect, world_half * aspect],
+            [-world_half, world_half],
+        )
+    } else {
+        (
+            [-world_half, world_half],
+            [-world_half / aspect, world_half / aspect],
+        )
+    }
+}
+
+/// Draw a small "PAUSED" indicator near the top-center of `area`, readable over the wireframe.
+fn draw_paused_badge(frame: &mut Frame, area: Rect) {
+    let style = Style::default().bold().fg(Color::Black).bg(Color::Yellow);
+    let line = Line::from(Span::styled(" ⏸ PAUSED ", style));
+    let width = (line.width() as u16).min(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    frame
+        .buffer_mut()
+        .set_stringn(x, area.y, " ⏸ PAUSED ", width as usize, style);
 }
 
 /// Render the polytope-picker overlay: all polytopes grouped by dimension, with the current
@@ -174,4 +208,48 @@ fn shade(depth: f64, min_depth: f64, max_depth: f64) -> Color {
     };
     let v = (90.0 + 165.0 * t.clamp(0.0, 1.0)) as u8;
     Color::Rgb(0, v, v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn square_area_is_symmetric() {
+        let (xb, yb) = viewport_bounds(80, 80, 3.0);
+        assert_eq!(xb, [-3.0, 3.0]);
+        assert_eq!(yb, [-3.0, 3.0]);
+    }
+
+    #[test]
+    fn zoom_in_shrinks_viewport() {
+        // A smaller world_half (zoomed in) yields a tighter viewport on both axes.
+        let (_, yb_far) = viewport_bounds(80, 80, 3.0);
+        let (_, yb_near) = viewport_bounds(80, 80, 1.5);
+        assert!(yb_near[0] > yb_far[0] && yb_near[1] < yb_far[1]);
+    }
+
+    #[test]
+    fn wide_area_stretches_x() {
+        // Aspect 2: x bounds scale by the aspect ratio, y stays at the half-extent.
+        let (xb, yb) = viewport_bounds(160, 80, 3.0);
+        assert_eq!(yb, [-3.0, 3.0]);
+        assert_eq!(xb, [-6.0, 6.0]);
+    }
+
+    #[test]
+    fn tall_area_stretches_y() {
+        // Aspect 0.5: y bounds scale by the inverse aspect ratio, x stays at the half-extent.
+        let (xb, yb) = viewport_bounds(40, 80, 3.0);
+        assert_eq!(xb, [-3.0, 3.0]);
+        assert_eq!(yb, [-6.0, 6.0]);
+    }
+
+    #[test]
+    fn degenerate_size_is_clamped() {
+        // Zero width/height must not divide by zero; aspect falls back to >= 1.
+        let (xb, yb) = viewport_bounds(0, 0, 3.0);
+        assert!(xb[0].is_finite() && xb[1].is_finite());
+        assert!(yb[0].is_finite() && yb[1].is_finite());
+    }
 }

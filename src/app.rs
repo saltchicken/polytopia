@@ -15,6 +15,9 @@ const TICK: Duration = Duration::from_millis(16);
 /// Global speed multiplier bounds (adjusted with ↑/↓).
 const MIN_SCALE: f64 = 0.1;
 const MAX_SCALE: f64 = 5.0;
+/// Zoom bounds (adjusted with +/-): >1 magnifies the polytope, <1 shrinks it.
+const MIN_ZOOM: f64 = 0.5;
+const MAX_ZOOM: f64 = 4.0;
 
 /// All the mutable state the TUI needs between frames.
 struct App {
@@ -37,6 +40,10 @@ struct App {
     /// Whether the window chrome (border + hotkey-hint title) is shown. Off by default;
     /// toggled live with `b`.
     show_chrome: bool,
+    /// Whether the animation is frozen (toggled live with `space`).
+    paused: bool,
+    /// Zoom level applied to the viewport (>1 magnifies). Adjusted with `+`/`-`.
+    zoom: f64,
     running: bool,
 }
 
@@ -55,6 +62,8 @@ impl App {
             picker_cursor: 0,
             picker_rows,
             show_chrome: false,
+            paused: false,
+            zoom: 1.0,
             running: true,
         };
         app.reset_spin();
@@ -169,9 +178,12 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => self.running = false,
             KeyCode::Up => self.scale = (self.scale * 1.2).min(MAX_SCALE),
             KeyCode::Down => self.scale = (self.scale / 1.2).max(MIN_SCALE),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.zoom = (self.zoom * 1.2).min(MAX_ZOOM),
+            KeyCode::Char('-') | KeyCode::Char('_') => self.zoom = (self.zoom / 1.2).max(MIN_ZOOM),
             KeyCode::Char(']') => self.step(1),
             KeyCode::Char('[') => self.step(-1),
             KeyCode::Char('/') | KeyCode::Tab => self.open_picker(),
+            KeyCode::Char(' ') => self.paused = !self.paused,
             KeyCode::Char('b') => self.show_chrome = !self.show_chrome,
             _ => {}
         }
@@ -198,7 +210,15 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
         let rot = app.rotation();
         terminal.draw(|frame| {
             let area = frame.area();
-            render::draw_polytope(frame, area, app.current(), &rot, app.show_chrome);
+            render::draw_polytope(
+                frame,
+                area,
+                app.current(),
+                &rot,
+                app.show_chrome,
+                app.zoom,
+                app.paused,
+            );
             if app.picker_open {
                 render::draw_picker(
                     frame,
@@ -219,10 +239,14 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
         }
 
         // Advance the animation based on elapsed time so speed is frame-rate independent.
+        // Skipped while paused so the shape holds still (the frame is still redrawn each tick,
+        // so toggling chrome or resizing stays responsive).
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f64();
         last_tick = now;
-        app.advance(dt);
+        if !app.paused {
+            app.advance(dt);
+        }
     }
 
     Ok(())

@@ -4,8 +4,9 @@
 //! Polytopes are drawn with ratatui's [`Canvas`]: their vertices are rotated in 4D, perspective-
 //! projected 4D -> 3D -> 2D, and shaded by depth so nearer edges appear brighter.
 //!
-//! Controls: `↑`/`↓` speed up/slow down · `[`/`]` previous/next polytope · `/` (or `Tab`) open the
-//! polytope picker — `j`/`k` or `↑`/`↓` to move, `Enter` to select, `Esc` to close · `q` or `Esc` quits.
+//! Controls: `↑`/`↓` speed up/slow down · `+`/`-` zoom in/out · `[`/`]` previous/next polytope ·
+//! `/` (or `Tab`) open the polytope picker — `j`/`k` or `↑`/`↓` to move, `Enter` to select, `Esc`
+//! to close · `space` pause/resume · `b` toggle border · `q` or `Esc` quits.
 
 mod app;
 mod geometry;

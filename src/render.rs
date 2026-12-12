@@ -15,6 +15,11 @@ const CAMERA_4D: f64 = 4.0;
 const CAMERA_3D: f64 = 5.0;
 /// Half-extent of the world-space viewport used to fit the polytope on screen.
 const WORLD_HALF: f64 = 3.0;
+/// Terminal character cells are taller than they are wide (roughly 2:1 height:width). The
+/// world-space bounds compensate for this so one world unit maps to the same number of pixels on
+/// both axes and the polytope renders with its true proportions. Tune if your terminal's cell
+/// aspect ratio differs noticeably from 2:1.
+const CELL_ASPECT: f64 = 2.0;
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
 /// When `chrome` is true the window border and the hotkey-hint title are drawn; otherwise the
@@ -50,12 +55,13 @@ pub fn draw_polytope(
         Block::default()
     };
 
-    // Fit the polytope to the inner area (inside the border) with a fixed 1:1 aspect ratio so it
-    // keeps its true proportions on any terminal shape and is never stretched. Zoom scales the
-    // viewport half-extent: >1 magnifies.
+    // Fit the polytope to the inner area (inside the border) with a true 1:1 aspect ratio so it
+    // keeps its proportions on any terminal shape and is never stretched. The bounds compensate
+    // for both the window's dimensions and the ~2:1 cell aspect ratio. Zoom scales the viewport
+    // half-extent: >1 magnifies.
     let inner = block.inner(area);
     let world_half = WORLD_HALF / zoom;
-    let (x_bounds, y_bounds) = viewport_bounds(world_half);
+    let (x_bounds, y_bounds) = viewport_bounds(inner.width, inner.height, world_half);
 
     let canvas = Canvas::default()
         .x_bounds(x_bounds)
@@ -84,12 +90,29 @@ pub fn draw_polytope(
     }
 }
 
-/// Compute the world-space x/y bounds for a viewport with a fixed 1:1 aspect ratio. Both axes use
-/// the same half-extent so the polytope keeps its true proportions on any terminal shape — it is
-/// never stretched to fill a wide or tall window.
-fn viewport_bounds(world_half: f64) -> ([f64; 2], [f64; 2]) {
-    let bounds = [-world_half, world_half];
-    (bounds, bounds)
+/// Compute the world-space x/y bounds for a `width`×`height` cell area given a viewport half-extent,
+/// preserving a true 1:1 aspect ratio so the polytope is never stretched on non-square terminals.
+///
+/// The window's *visual* aspect ratio is `(width / height) / CELL_ASPECT`, because each character
+/// cell is ~2× taller than wide. Whichever axis is the limiting dimension keeps the full half-extent;
+/// the other is scaled to match so one world unit maps to the same number of pixels on both axes.
+fn viewport_bounds(width: u16, height: u16, world_half: f64) -> ([f64; 2], [f64; 2]) {
+    let w = (width as f64).max(1.0);
+    let h = (height as f64).max(1.0);
+    let aspect = w / (h * CELL_ASPECT);
+    if aspect >= 1.0 {
+        // Wider than the visual-square ratio: height is the limiting dimension; widen x to match.
+        (
+            [-world_half * aspect, world_half * aspect],
+            [-world_half, world_half],
+        )
+    } else {
+        // Taller than the visual-square ratio: width is the limiting dimension; lengthen y to match.
+        (
+            [-world_half, world_half],
+            [-world_half / aspect, world_half / aspect],
+        )
+    }
 }
 
 /// Draw a small "PAUSED" indicator near the top-center of `area`, readable over the wireframe.
@@ -210,8 +233,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn square_area_is_symmetric() {
-        let (xb, yb) = viewport_bounds(3.0);
+    fn visually_square_window_is_symmetric() {
+        // A window 2× as wide as tall (in cells) is visually square, so both axes get the full
+        // half-extent.
+        let (xb, yb) = viewport_bounds(80, 40, 3.0);
         assert_eq!(xb, [-3.0, 3.0]);
         assert_eq!(yb, [-3.0, 3.0]);
     }
@@ -219,26 +244,44 @@ mod tests {
     #[test]
     fn zoom_in_shrinks_viewport() {
         // A smaller world_half (zoomed in) yields a tighter viewport on both axes.
-        let (_, yb_far) = viewport_bounds(3.0);
-        let (_, yb_near) = viewport_bounds(1.5);
+        let (_, yb_far) = viewport_bounds(80, 40, 3.0);
+        let (_, yb_near) = viewport_bounds(80, 40, 1.5);
         assert!(yb_near[0] > yb_far[0] && yb_near[1] < yb_far[1]);
     }
 
     #[test]
-    fn aspect_ratio_is_always_1_to_1() {
-        // The bounds are square and independent of the terminal's width/height, so a wide or tall
-        // window never stretches the polytope.
-        let (xb, yb) = viewport_bounds(3.0);
-        assert_eq!(xb, yb);
-        assert_eq!(xb, [-3.0, 3.0]);
+    fn wide_window_widens_x() {
+        // A window wider than the visual-square ratio widens x so pixels-per-world-unit match.
+        let (xb, yb) = viewport_bounds(160, 40, 3.0);
+        assert_eq!(yb, [-3.0, 3.0]);
+        assert_eq!(xb, [-6.0, 6.0]); // aspect = 160 / (40 * 2) = 2.0
     }
 
     #[test]
-    fn bounds_are_finite() {
-        // Any finite half-extent yields finite, symmetric bounds.
-        let (xb, yb) = viewport_bounds(2.5);
+    fn tall_window_lengthens_y() {
+        // A window taller than the visual-square ratio lengthens y to keep a true 1:1 shape.
+        let (xb, yb) = viewport_bounds(40, 40, 3.0);
+        assert_eq!(xb, [-3.0, 3.0]);
+        assert_eq!(yb, [-6.0, 6.0]); // aspect = 40 / (40 * 2) = 0.5 -> y scaled by 1/0.5 = 2
+    }
+
+    #[test]
+    fn pixels_per_world_unit_are_equal() {
+        // The core invariant: for any window, one world unit maps to the same number of pixels on
+        // both axes (accounting for the ~2:1 cell aspect ratio), so the polytope is never stretched.
+        let (xb, yb) = viewport_bounds(100, 30, 3.0);
+        let x_range = xb[1] - xb[0];
+        let y_range = yb[1] - yb[0];
+        let lhs = 100.0 / x_range;
+        let rhs = (30.0 * CELL_ASPECT) / y_range;
+        assert!((lhs - rhs).abs() < 1e-9);
+    }
+
+    #[test]
+    fn degenerate_size_is_clamped() {
+        // Zero width/height must not divide by zero and must yield finite bounds.
+        let (xb, yb) = viewport_bounds(0, 0, 3.0);
         assert!(xb[0].is_finite() && xb[1].is_finite());
         assert!(yb[0].is_finite() && yb[1].is_finite());
-        assert_eq!(xb, yb);
     }
 }

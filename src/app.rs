@@ -34,6 +34,9 @@ struct App {
     picker_cursor: usize,
     /// The picker rows (grouped by dimension), computed once at startup.
     picker_rows: Vec<PickerRow>,
+    /// Whether the window chrome (border + hotkey-hint title) is shown. Off by default;
+    /// toggled live with `b`.
+    show_chrome: bool,
     running: bool,
 }
 
@@ -51,6 +54,7 @@ impl App {
             picker_open: false,
             picker_cursor: 0,
             picker_rows,
+            show_chrome: false,
             running: true,
         };
         app.reset_spin();
@@ -168,6 +172,7 @@ impl App {
             KeyCode::Char(']') => self.step(1),
             KeyCode::Char('[') => self.step(-1),
             KeyCode::Char('/') | KeyCode::Tab => self.open_picker(),
+            KeyCode::Char('b') => self.show_chrome = !self.show_chrome,
             _ => {}
         }
     }
@@ -193,7 +198,7 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
         let rot = app.rotation();
         terminal.draw(|frame| {
             let area = frame.area();
-            render::draw_polytope(frame, area, app.current(), &rot);
+            render::draw_polytope(frame, area, app.current(), &rot, app.show_chrome);
             if app.picker_open {
                 render::draw_picker(
                     frame,

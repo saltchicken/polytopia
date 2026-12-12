@@ -17,7 +17,9 @@ const CAMERA_3D: f64 = 5.0;
 const WORLD_HALF: f64 = 3.0;
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
-pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotation) {
+/// When `chrome` is true the window border and the hotkey-hint title are drawn; otherwise the
+/// polytope fills the whole area with no surrounding chrome.
+pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotation, chrome: bool) {
     // Project every vertex to the screen; keep the depth for shading.
     let points: Vec<(f64, f64, f64)> = poly
         .vertices
@@ -30,10 +32,14 @@ pub fn draw_polytope(frame: &mut Frame, area: Rect, poly: &Polytope, rot: &Rotat
     let max_depth = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
 
     let dim = if poly.is_3d() { "3D" } else { "4D" };
-    let block = Block::default().borders(Borders::ALL).title(format!(
-        " {}  ·  {}   ↑↓: speed   [ ]: cycle   /: pick   q: quit ",
-        poly.name, dim
-    ));
+    let block = if chrome {
+        Block::default().borders(Borders::ALL).title(format!(
+            " {}  ·  {}   ↑↓: speed   [ ]: cycle   /: pick   b: border   q: quit ",
+            poly.name, dim
+        ))
+    } else {
+        Block::default()
+    };
 
     // Fit the polytope to the inner area (inside the border) while preserving aspect ratio so it is
     // not stretched on non-square terminals.

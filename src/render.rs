@@ -129,9 +129,9 @@ fn draw_paused_badge(frame: &mut Frame, area: Rect) {
         .set_stringn(x, area.y, " ⏸ PAUSED ", width as usize, style);
 }
 
-/// Render the polytope-picker overlay as a tabbed modal: a row of section tabs across the top,
-/// then only the active tab's polytopes below. The current polytope is marked and the cursor
-/// highlighted. Drawn on top of the scene as a centered modal.
+/// Render the polytope-picker overlay: the active section's label at the top, then its
+/// polytopes below (other sections are reached by tabbing with ←/→, h/l, or Tab). The current
+/// polytope is marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
 pub fn draw_picker(
     frame: &mut Frame,
     area: Rect,
@@ -147,30 +147,9 @@ pub fn draw_picker(
     // (`Color::Reset`) would make a cell fall back to the terminal's ambient color — which, in
     // these rows, is being set by the cyan wireframe drawn behind the modal — so the text would
     // appear tinted by the polytope. An explicit `bg(Color::Black)` also keeps the modal opaque.
-    let mut lines: Vec<Line> = Vec::with_capacity(tabs.len() + 4);
+    let mut lines: Vec<Line> = Vec::new();
 
-    // Tab bar: one span per section (using the short labels so it fits narrow terminals),
-    // active tab highlighted, separated by " | ".
-    let mut tab_spans: Vec<Span> =
-        Vec::with_capacity(tabs.len().saturating_mul(2).saturating_sub(1));
-    for (i, tab) in tabs.iter().enumerate() {
-        if i > 0 {
-            tab_spans.push(Span::styled(
-                " | ",
-                Style::default().fg(Color::DarkGray).bg(Color::Black),
-            ));
-        }
-        let style = if i == active_tab {
-            Style::default().bold().fg(Color::White).bg(Color::Cyan)
-        } else {
-            Style::default().fg(Color::Gray).bg(Color::Black)
-        };
-        tab_spans.push(Span::styled(format!(" {} ", tab.short), style));
-    }
-    lines.push(Line::from(tab_spans));
-    lines.push(Line::default()); // spacer between the tab bar and the list.
-
-    // Only the active tab's items are shown in this view, under its full section label.
+    // Only the active section is shown at the top (its full label), followed by its items.
     if let Some(tab) = tabs.get(active_tab) {
         lines.push(Line::from(Span::styled(
             format!("  {}", tab.label),

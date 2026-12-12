@@ -37,10 +37,8 @@ pub enum Family {
 /// The user tabs between sections; within a tab they scroll over `items`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerTab {
-    /// The full section label (e.g. "3D — Platonic solids"), shown as the active tab's header.
+    /// The section label (e.g. "3D — Platonic solids"), shown at the top of the active view.
     pub label: &'static str,
-    /// A short label (e.g. "Platonic") used in the tab bar so it fits narrow terminals.
-    pub short: &'static str,
     /// Selectable polytopes in this tab, as indices into the `polytopes` slice.
     pub items: Vec<usize>,
 }
@@ -134,33 +132,21 @@ impl Polytope {
     /// Uniform polychora), preserving original order within each group. Empty families are
     /// omitted so every tab has at least one selectable item.
     pub fn picker_tabs(polytopes: &[Polytope]) -> Vec<PickerTab> {
-        let groups: [(&'static str, &'static str, Family); 4] = [
-            ("3D — Platonic solids", "Platonic", Family::Platonic),
-            (
-                "3D — Archimedean solids",
-                "Archimedean",
-                Family::Archimedean,
-            ),
-            ("4D — Regular polychora", "Polychora", Family::Polychoron),
-            (
-                "4D — Uniform polychora",
-                "Uniform",
-                Family::UniformPolychoron,
-            ),
+        let groups: [(&'static str, Family); 4] = [
+            ("3D — Platonic solids", Family::Platonic),
+            ("3D — Archimedean solids", Family::Archimedean),
+            ("4D — Regular polychora", Family::Polychoron),
+            ("4D — Uniform polychora", Family::UniformPolychoron),
         ];
         let mut tabs = Vec::new();
-        for (label, short, family) in groups {
+        for (label, family) in groups {
             let items: Vec<usize> = (0..polytopes.len())
                 .filter(|&i| polytopes[i].family == family)
                 .collect();
             if items.is_empty() {
                 continue;
             }
-            tabs.push(PickerTab {
-                label,
-                short,
-                items,
-            });
+            tabs.push(PickerTab { label, items });
         }
         tabs
     }

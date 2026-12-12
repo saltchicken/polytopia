@@ -11,6 +11,7 @@
 mod archimedean;
 mod platonic;
 mod regular4d;
+mod uniform4d;
 
 use crate::geometry::Vec4;
 
@@ -29,6 +30,7 @@ pub enum Family {
     Platonic,
     Archimedean,
     Polychoron,
+    UniformPolychoron,
 }
 
 /// A single row in the polytope picker: either a non-selectable section header or a selectable
@@ -118,6 +120,11 @@ impl Polytope {
         v.push(Self::twenty_four_cell());
         v.push(Self::cell_600());
         v.push(Self::cell_120());
+        // 4 uniform polychora: prisms over the Platonic solids (the cube's prism is the tesseract)
+        v.push(Self::tetrahedral_prism());
+        v.push(Self::octahedral_prism());
+        v.push(Self::dodecahedral_prism());
+        v.push(Self::icosahedral_prism());
         v
     }
 
@@ -125,10 +132,11 @@ impl Polytope {
     /// Polychora), preserving original order within each group and inserting a
     /// [`PickerRow::Header`] before each non-empty group.
     pub fn picker_rows(polytopes: &[Polytope]) -> Vec<PickerRow> {
-        let groups: [(&'static str, Family); 3] = [
+        let groups: [(&'static str, Family); 4] = [
             ("3D — Platonic solids", Family::Platonic),
             ("3D — Archimedean solids", Family::Archimedean),
             ("4D — Regular polychora", Family::Polychoron),
+            ("4D — Uniform polychora", Family::UniformPolychoron),
         ];
         let mut rows = Vec::new();
         for (label, family) in groups {
@@ -216,7 +224,7 @@ mod tests {
     #[test]
     fn vertex_and_edge_counts() {
         // (name, vertices, edges) for each polytope.
-        let expected: [(&str, usize, usize); 24] = [
+        let expected: [(&str, usize, usize); 28] = [
             ("tetrahedron", 4, 6),
             ("cube", 8, 12),
             ("octahedron", 6, 12),
@@ -241,9 +249,13 @@ mod tests {
             ("24-cell", 24, 96),
             ("600-cell", 120, 720),
             ("120-cell", 600, 1200),
+            ("tetrahedral prism", 8, 16),
+            ("octahedral prism", 12, 30),
+            ("dodecahedral prism", 40, 80),
+            ("icosahedral prism", 24, 72),
         ];
         let all = Polytope::all();
-        assert_eq!(all.len(), 24, "expected 24 polytopes");
+        assert_eq!(all.len(), 28, "expected 28 polytopes");
         for poly in &all {
             check_valid(poly);
             let e = expected
@@ -343,31 +355,32 @@ mod tests {
         let all = Polytope::all();
         let rows = Polytope::picker_rows(&all);
 
-        // One header per non-empty family group (3 groups), plus one row per polytope.
+        // One header per non-empty family group (4 groups), plus one row per polytope.
         assert_eq!(
             rows.len(),
-            all.len() + 3,
+            all.len() + 4,
             "expected a header for each family group"
         );
 
-        let n_platonic = all.iter().filter(|p| p.family == Family::Platonic).count();
-        let n_archimedean = all
-            .iter()
-            .filter(|p| p.family == Family::Archimedean)
-            .count();
-        let second_header = 1 + n_platonic;
-        let third_header = second_header + 1 + n_archimedean;
+        let count = |f: Family| all.iter().filter(|p| p.family == f).count();
+        let n_platonic = count(Family::Platonic);
+        let n_archimedean = count(Family::Archimedean);
+        let n_polychoron = count(Family::Polychoron);
+        let n_uniform = count(Family::UniformPolychoron);
 
-        // Row 0 is the first header; second and third headers sit after their groups.
-        assert!(matches!(rows[0], PickerRow::Header(_)));
-        assert!(
-            matches!(rows[second_header], PickerRow::Header(_)),
-            "row {second_header} should be the Archimedean group header"
-        );
-        assert!(
-            matches!(rows[third_header], PickerRow::Header(_)),
-            "row {third_header} should be the polychora group header"
-        );
+        // Header positions: each non-empty group is preceded by exactly one header.
+        let h1 = 0;
+        let h2 = h1 + 1 + n_platonic;
+        let h3 = h2 + 1 + n_archimedean;
+        let h4 = h3 + 1 + n_polychoron;
+
+        // All four group headers are present.
+        for h in [h1, h2, h3, h4] {
+            assert!(
+                matches!(rows[h], PickerRow::Header(_)),
+                "row {h} should be a group header"
+            );
+        }
 
         // Every polytope appears exactly once as an Item, with a valid index.
         let items: Vec<usize> = rows
@@ -386,17 +399,22 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(sorted, (0..all.len()).collect::<Vec<_>>());
 
-        // Platonic before 2nd header, Archimedean between 2nd and 3rd, Polychora after 3rd.
+        // Each family's items sit strictly between its own header and the next one.
         for (pos, row) in rows.iter().enumerate() {
             if let PickerRow::Item(i) = row {
                 match all[*i].family {
-                    Family::Platonic => assert!(pos < second_header),
-                    Family::Archimedean => {
-                        assert!(pos > second_header && pos < third_header);
-                    }
-                    Family::Polychoron => assert!(pos > third_header),
+                    Family::Platonic => assert!(pos > h1 && pos < h2),
+                    Family::Archimedean => assert!(pos > h2 && pos < h3),
+                    Family::Polychoron => assert!(pos > h3 && pos < h4),
+                    Family::UniformPolychoron => assert!(pos > h4),
                 }
             }
         }
+
+        // All four groups are non-empty.
+        assert!(
+            n_platonic > 0 && n_archimedean > 0 && n_polychoron > 0 && n_uniform > 0,
+            "every family group must be non-empty"
+        );
     }
 }

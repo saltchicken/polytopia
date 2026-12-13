@@ -46,6 +46,11 @@ impl Vec4 {
     pub fn norm(self) -> f64 {
         (self.x * self.x + self.y * self.y + self.z * self.z + self.w * self.w).sqrt()
     }
+
+    /// Uniformly scale all four coordinates by `k`.
+    pub const fn scale(self, k: f64) -> Self {
+        Self::new(self.x * k, self.y * k, self.z * k, self.w * k)
+    }
 }
 
 /// The six rotation planes of 4D space. Rotating in a plane turns the two coordinates that
@@ -224,5 +229,13 @@ mod tests {
             let (x, y, z) = project_vertex(v, &rot, 4.0, 5.0);
             assert!(x.is_finite() && y.is_finite() && z.is_finite());
         }
+    }
+
+    #[test]
+    fn scale_scales_norm_proportionally() {
+        let v = Vec4::new(1.0, -2.0, 3.0, -4.0);
+        let scaled = v.scale(0.45);
+        assert!((scaled.norm() - v.norm() * 0.45).abs() < 1e-12);
+        assert_eq!(scaled, Vec4::new(0.45, -0.9, 1.35, -1.8));
     }
 }

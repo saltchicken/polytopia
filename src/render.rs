@@ -21,36 +21,171 @@ const WORLD_HALF: f64 = 3.0;
 /// aspect ratio differs noticeably from 2:1.
 const CELL_ASPECT: f64 = 2.0;
 
+/// Optional nested polytope drawn inside the primary (outer) polytope.
+pub struct InnerPolytope<'a> {
+    pub poly: &'a Polytope,
+    pub rot: &'a Rotation,
+    pub scale: f64,
+}
+
+/// Which polytope slot the picker overlay is selecting for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerTarget {
+    Outer,
+    Inner,
+}
+
+/// Color palette used to depth-shade a polytope so outer and inner shapes stay visually distinct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Palette {
+    Cyan,
+    Amber,
+}
+
+/// A projected wireframe primitive tagged with its 3D depth for back-to-front painter's ordering.
+#[derive(Debug, Clone, Copy)]
+enum DrawPrimitive {
+    Edge {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        depth: f64,
+        color: Color,
+    },
+    Vertex {
+        x: f64,
+        y: f64,
+        depth: f64,
+        color: Color,
+    },
+}
+
+impl DrawPrimitive {
+    fn depth(&self) -> f64 {
+        match *self {
+            Self::Edge { depth, .. } | Self::Vertex { depth, .. } => depth,
+        }
+    }
+
+    fn kind_order(&self) -> u8 {
+        match self {
+            Self::Edge { .. } => 0,
+            Self::Vertex { .. } => 1,
+        }
+    }
+}
+
+/// Project `poly` (scaled by `scale` and rotated by `rot`) into depth-shaded wireframe primitives.
+fn push_polytope_primitives(
+    out: &mut Vec<DrawPrimitive>,
+    poly: &Polytope,
+    rot: &Rotation,
+    scale: f64,
+    palette: Palette,
+) {
+    let points: Vec<(f64, f64, f64)> = poly
+        .vertices
+        .iter()
+        .map(|v| project_vertex(v.scale(scale), rot, CAMERA_4D, CAMERA_3D))
+        .collect();
+
+    let min_depth = points.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
+    let max_depth = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+
+    for &(a, b) in &poly.edges {
+        let (x1, y1, z1) = points[a];
+        let (x2, y2, z2) = points[b];
+        let depth = (z1 + z2) / 2.0;
+        let color = shade(depth, min_depth, max_depth, palette);
+        out.push(DrawPrimitive::Edge {
+            x1,
+            y1,
+            x2,
+            y2,
+            depth,
+            color,
+        });
+    }
+
+    for &(x, y, z) in &points {
+        let color = shade(z, min_depth, max_depth, palette);
+        out.push(DrawPrimitive::Vertex {
+            x,
+            y,
+            depth: z,
+            color,
+        });
+    }
+}
+
+/// Build the combined, back-to-front sorted list of primitives for the outer polytope and an
+/// optional inner polytope.
+fn build_draw_list(
+    poly: &Polytope,
+    rot: &Rotation,
+    inner: Option<&InnerPolytope<'_>>,
+) -> Vec<DrawPrimitive> {
+    let mut primitives = Vec::new();
+    push_polytope_primitives(&mut primitives, poly, rot, 1.0, Palette::Cyan);
+    if let Some(inner) = inner {
+        push_polytope_primitives(
+            &mut primitives,
+            inner.poly,
+            inner.rot,
+            inner.scale,
+            Palette::Amber,
+        );
+    }
+    primitives.sort_by(|a, b| {
+        a.depth()
+            .total_cmp(&b.depth())
+            .then_with(|| a.kind_order().cmp(&b.kind_order()))
+    });
+    primitives
+}
+
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
+/// When `inner` is `Some`, also renders the nested inner polytope inside `poly` in a contrasting
+/// amber palette, sorted back-to-front with the outer wireframe so near outer edges pass in front
+/// of the inner shape.
+///
 /// When `chrome` is true the window border and the hotkey-hint title are drawn; otherwise the
 /// polytope fills the whole area with no surrounding chrome. `zoom` scales the viewport (>1
 /// magnifies, <1 shrinks), and when `paused` a small "PAUSED" badge is drawn over the scene.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_polytope(
     frame: &mut Frame,
     area: Rect,
     poly: &Polytope,
     rot: &Rotation,
+    inner: Option<&InnerPolytope<'_>>,
     chrome: bool,
     zoom: f64,
     paused: bool,
 ) {
-    // Project every vertex to the screen; keep the depth for shading.
-    let points: Vec<(f64, f64, f64)> = poly
-        .vertices
-        .iter()
-        .map(|v| project_vertex(*v, rot, CAMERA_4D, CAMERA_3D))
-        .collect();
-
-    // Depth range across the vertices, used to map depth -> brightness.
-    let min_depth = points.iter().map(|p| p.2).fold(f64::INFINITY, f64::min);
-    let max_depth = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+    let primitives = build_draw_list(poly, rot, inner);
 
     let dim = if poly.is_3d() { "3D" } else { "4D" };
     let block = if chrome {
-        Block::default().borders(Borders::ALL).title(format!(
-            " {}  ·  {}   ↑↓: speed   +/-: zoom   [ ]: cycle   /: pick   space: pause   b: border   q: quit ",
-            poly.name, dim
-        ))
+        let title = match inner {
+            Some(inner) => {
+                let inner_dim = if inner.poly.is_3d() { "3D" } else { "4D" };
+                format!(
+                    " {} ({}) + {} ({}, {:.0}%)  ↑↓: speed  +/-: zoom  <>: size  {{}}: inner  i: pick inner  x: clear  /: pick  space: pause  b: border  q: quit ",
+                    poly.name,
+                    dim,
+                    inner.poly.name,
+                    inner_dim,
+                    inner.scale * 100.0
+                )
+            }
+            None => format!(
+                " {}  ·  {}   ↑↓: speed   +/-: zoom   [ ]: cycle   /: pick   i: inner   space: pause   b: border   q: quit ",
+                poly.name, dim
+            ),
+        };
+        Block::default().borders(Borders::ALL).title(title)
     } else {
         Block::default()
     };
@@ -59,34 +194,36 @@ pub fn draw_polytope(
     // keeps its proportions on any terminal shape and is never stretched. The bounds compensate
     // for both the window's dimensions and the ~2:1 cell aspect ratio. Zoom scales the viewport
     // half-extent: >1 magnifies.
-    let inner = block.inner(area);
+    let inner_area = block.inner(area);
     let world_half = WORLD_HALF / zoom;
-    let (x_bounds, y_bounds) = viewport_bounds(inner.width, inner.height, world_half);
+    let (x_bounds, y_bounds) = viewport_bounds(inner_area.width, inner_area.height, world_half);
 
     let canvas = Canvas::default()
         .x_bounds(x_bounds)
         .y_bounds(y_bounds)
         .block(block)
         .paint(|ctx| {
-            // Edges, shaded by their midpoint depth.
-            for (a, b) in &poly.edges {
-                let (x1, y1, z1) = points[*a];
-                let (x2, y2, z2) = points[*b];
-                let color = shade((z1 + z2) / 2.0, min_depth, max_depth);
-                ctx.draw(&CanvasLine::new(x1, y1, x2, y2, color));
-            }
-            // Vertices as dots on top of the edges, shaded by their own depth so they
-            // match the surrounding edge color instead of a distinct white.
-            for (x, y, z) in &points {
-                let color = shade(*z, min_depth, max_depth);
-                ctx.draw(&Points::new(&[(*x, *y)], color));
+            for item in &primitives {
+                match *item {
+                    DrawPrimitive::Edge {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        color,
+                        ..
+                    } => ctx.draw(&CanvasLine::new(x1, y1, x2, y2, color)),
+                    DrawPrimitive::Vertex { x, y, color, .. } => {
+                        ctx.draw(&Points::new(&[(x, y)], color))
+                    }
+                }
             }
         });
 
     frame.render_widget(canvas, area);
 
     if paused {
-        draw_paused_badge(frame, inner);
+        draw_paused_badge(frame, inner_area);
     }
 }
 
@@ -132,6 +269,7 @@ fn draw_paused_badge(frame: &mut Frame, area: Rect) {
 /// Render the polytope-picker overlay: the active section's label at the top, then its
 /// polytopes below (other sections are reached by tabbing with ←/→, h/l, or Tab). The current
 /// polytope is marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_picker(
     frame: &mut Frame,
     area: Rect,
@@ -139,7 +277,8 @@ pub fn draw_picker(
     tabs: &[PickerTab],
     active_tab: usize,
     cursor: usize,
-    current_index: usize,
+    current_index: Option<usize>,
+    target: PickerTarget,
 ) {
     // Build the display lines.
     //
@@ -148,6 +287,10 @@ pub fn draw_picker(
     // these rows, is being set by the cyan wireframe drawn behind the modal — so the text would
     // appear tinted by the polytope. An explicit `bg(Color::Black)` also keeps the modal opaque.
     let mut lines: Vec<Line> = Vec::new();
+    let current_fg = match target {
+        PickerTarget::Outer => Color::Cyan,
+        PickerTarget::Inner => Color::Yellow,
+    };
 
     // Only the active section is shown at the top (its full label), followed by its items.
     if let Some(tab) = tabs.get(active_tab) {
@@ -157,13 +300,13 @@ pub fn draw_picker(
         )));
         for (pos, &i) in tab.items.iter().enumerate() {
             let is_cursor = pos == cursor;
-            let is_current = i == current_index;
+            let is_current = current_index == Some(i);
             let name = polytopes[i].name;
 
             // Neutral, self-contained base style: explicit fg + opaque black bg.
             let mut style = Style::default().fg(Color::Gray).bg(Color::Black);
             if is_current {
-                style = style.fg(Color::Cyan);
+                style = style.fg(current_fg);
             }
             if is_cursor {
                 style = style.bold().fg(Color::White).bg(Color::DarkGray);
@@ -178,8 +321,14 @@ pub fn draw_picker(
         }
     }
 
+    let hint = match target {
+        PickerTarget::Outer => "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · Esc close",
+        PickerTarget::Inner => {
+            "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · x/Bksp clear · Esc close"
+        }
+    };
     lines.push(Line::from(Span::styled(
-        "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · Esc close",
+        hint,
         Style::default().fg(Color::DarkGray).bg(Color::Black),
     )));
 
@@ -193,9 +342,13 @@ pub fn draw_picker(
     let y = area.y + (area.height.saturating_sub(block_h)) / 2;
     let rect = Rect::new(x, y, block_w, block_h);
 
+    let title = match target {
+        PickerTarget::Outer => " Choose polytope ",
+        PickerTarget::Inner => " Choose inner polytope ",
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" Choose polytope ")
+        .title(title)
         .style(Style::default().fg(Color::Gray).bg(Color::Black));
 
     // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn
@@ -216,15 +369,18 @@ pub fn draw_picker(
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-/// Map a depth value to a cyan shade; nearer points are brighter.
-fn shade(depth: f64, min_depth: f64, max_depth: f64) -> Color {
+/// Map a depth value to a cyan (outer) or amber (inner) shade; nearer points are brighter.
+fn shade(depth: f64, min_depth: f64, max_depth: f64, palette: Palette) -> Color {
     let t = if max_depth > min_depth {
         (depth - min_depth) / (max_depth - min_depth)
     } else {
         0.5
     };
     let v = (90.0 + 165.0 * t.clamp(0.0, 1.0)) as u8;
-    Color::Rgb(0, v, v)
+    match palette {
+        Palette::Cyan => Color::Rgb(0, v, v),
+        Palette::Amber => Color::Rgb(v, (v as f64 * 0.68) as u8, (v as f64 * 0.12) as u8),
+    }
 }
 
 #[cfg(test)]
@@ -282,5 +438,158 @@ mod tests {
         let (xb, yb) = viewport_bounds(0, 0, 3.0);
         assert!(xb[0].is_finite() && xb[1].is_finite());
         assert!(yb[0].is_finite() && yb[1].is_finite());
+    }
+
+    #[test]
+    fn build_draw_list_includes_both_polytopes_and_sorts_by_depth() {
+        let outer = Polytope::cube();
+        let inner_poly = Polytope::tetrahedron();
+        let rot = Rotation::identity();
+        let inner = InnerPolytope {
+            poly: &inner_poly,
+            rot: &rot,
+            scale: 0.45,
+        };
+        let list = build_draw_list(&outer, &rot, Some(&inner));
+
+        // Total primitives = outer edges + outer vertices + inner edges + inner vertices.
+        let expected_len = outer.edges.len()
+            + outer.vertices.len()
+            + inner_poly.edges.len()
+            + inner_poly.vertices.len();
+        assert_eq!(list.len(), expected_len);
+
+        // Must be monotonically non-decreasing in depth (back-to-front painter's order).
+        for pair in list.windows(2) {
+            assert!(
+                pair[0].depth() <= pair[1].depth(),
+                "primitives not sorted by depth: {} > {}",
+                pair[0].depth(),
+                pair[1].depth()
+            );
+        }
+    }
+
+    #[test]
+    fn inner_polytope_projects_within_outer_extent() {
+        let outer = Polytope::cube();
+        let inner_poly = Polytope::cube();
+        let rot = Rotation::identity();
+        let inner = InnerPolytope {
+            poly: &inner_poly,
+            rot: &rot,
+            scale: 0.45,
+        };
+        let outer_only = build_draw_list(&outer, &rot, None);
+        let with_inner = build_draw_list(&outer, &rot, Some(&inner));
+
+        let max_outer_depth = outer_only
+            .iter()
+            .map(DrawPrimitive::depth)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let min_outer_depth = outer_only
+            .iter()
+            .map(DrawPrimitive::depth)
+            .fold(f64::INFINITY, f64::min);
+
+        // Outer front-most primitives must still sit strictly in front of the inner cube, and
+        // outer back-most primitives strictly behind it.
+        assert!(with_inner.last().unwrap().depth() == max_outer_depth);
+        assert!(with_inner.first().unwrap().depth() == min_outer_depth);
+    }
+
+    #[test]
+    fn palettes_produce_distinct_colors() {
+        let cyan = shade(1.0, 0.0, 1.0, Palette::Cyan);
+        let amber = shade(1.0, 0.0, 1.0, Palette::Amber);
+        assert_ne!(cyan, amber);
+        assert_eq!(cyan, Color::Rgb(0, 255, 255));
+    }
+
+    #[test]
+    fn draw_polytope_renders_nested_polytope_with_chrome() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let outer = Polytope::tesseract();
+        let inner_poly = Polytope::octahedron();
+        let rot = Rotation::identity();
+        let inner = InnerPolytope {
+            poly: &inner_poly,
+            rot: &rot,
+            scale: 0.45,
+        };
+
+        terminal
+            .draw(|frame| {
+                draw_polytope(
+                    frame,
+                    frame.area(),
+                    &outer,
+                    &rot,
+                    Some(&inner),
+                    true,
+                    1.0,
+                    false,
+                );
+            })
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let top_row: String = (0..120).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(top_row.contains(outer.name), "top_row: {top_row:?}");
+        assert!(top_row.contains(inner_poly.name), "top_row: {top_row:?}");
+
+        // Both cyan (outer) and amber (inner) foreground colors should appear on the canvas.
+        let mut has_cyan = false;
+        let mut has_amber = false;
+        for y in 1..39 {
+            for x in 1..119 {
+                if let Color::Rgb(r, g, b) = buf[(x, y)].fg {
+                    if r == 0 && g > 0 && g == b {
+                        has_cyan = true;
+                    } else if r > 0 && g > 0 && b < g {
+                        has_amber = true;
+                    }
+                }
+            }
+        }
+        assert!(has_cyan, "expected cyan outer wireframe cells");
+        assert!(has_amber, "expected amber inner wireframe cells");
+    }
+
+    #[test]
+    fn draw_picker_renders_inner_title() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let polytopes = Polytope::all();
+        let tabs = Polytope::picker_tabs(&polytopes);
+
+        terminal
+            .draw(|frame| {
+                draw_picker(
+                    frame,
+                    frame.area(),
+                    &polytopes,
+                    &tabs,
+                    0,
+                    0,
+                    Some(0),
+                    PickerTarget::Inner,
+                );
+            })
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let all_text: String = (0..30)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(all_text.contains("Choose inner polytope"));
+        assert!(all_text.contains("x/Bksp clear"));
     }
 }

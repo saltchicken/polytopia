@@ -150,58 +150,31 @@ fn build_draw_list(
 /// amber palette, sorted back-to-front with the outer wireframe so near outer edges pass in front
 /// of the inner shape.
 ///
-/// When `chrome` is true the window border and the hotkey-hint title are drawn; otherwise the
-/// polytope fills the whole area with no surrounding chrome. `zoom` scales the viewport (>1
-/// magnifies, <1 shrinks), and when `paused` a small "PAUSED" badge is drawn over the scene.
-#[allow(clippy::too_many_arguments)]
+/// The polytope fills the whole `area` (no surrounding border); hotkey help is shown in a
+/// separate modal (see [`draw_help`]). `zoom` scales the viewport (>1 magnifies, <1 shrinks), and
+/// when `paused` a small "PAUSED" badge is drawn over the scene.
 pub fn draw_polytope(
     frame: &mut Frame,
     area: Rect,
     poly: &Polytope,
     rot: &Rotation,
     inner: Option<&InnerPolytope<'_>>,
-    chrome: bool,
     zoom: f64,
     paused: bool,
 ) {
     let primitives = build_draw_list(poly, rot, inner);
 
-    let dim = if poly.is_3d() { "3D" } else { "4D" };
-    let block = if chrome {
-        let title = match inner {
-            Some(inner) => {
-                let inner_dim = if inner.poly.is_3d() { "3D" } else { "4D" };
-                format!(
-                    " {} ({}) + {} ({}, {:.0}%)  ↑↓: speed  +/-: zoom  <>: size  {{}}: inner  i: pick inner  x: clear  /: pick  space: pause  b: border  q: quit ",
-                    poly.name,
-                    dim,
-                    inner.poly.name,
-                    inner_dim,
-                    inner.scale * 100.0
-                )
-            }
-            None => format!(
-                " {}  ·  {}   ↑↓: speed   +/-: zoom   [ ]: cycle   /: pick   i: inner   space: pause   b: border   q: quit ",
-                poly.name, dim
-            ),
-        };
-        Block::default().borders(Borders::ALL).title(title)
-    } else {
-        Block::default()
-    };
-
-    // Fit the polytope to the inner area (inside the border) with a true 1:1 aspect ratio so it
-    // keeps its proportions on any terminal shape and is never stretched. The bounds compensate
-    // for both the window's dimensions and the ~2:1 cell aspect ratio. Zoom scales the viewport
-    // half-extent: >1 magnifies.
-    let inner_area = block.inner(area);
+    // Fit the polytope to the area with a true 1:1 aspect ratio so it keeps its proportions on any
+    // terminal shape and is never stretched. The bounds compensate for both the window's
+    // dimensions and the ~2:1 cell aspect ratio. Zoom scales the viewport half-extent: >1 magnifies.
+    let inner_area = area;
     let world_half = WORLD_HALF / zoom;
     let (x_bounds, y_bounds) = viewport_bounds(inner_area.width, inner_area.height, world_half);
 
     let canvas = Canvas::default()
         .x_bounds(x_bounds)
         .y_bounds(y_bounds)
-        .block(block)
+        .block(Block::default())
         .paint(|ctx| {
             for item in &primitives {
                 match *item {
@@ -369,6 +342,79 @@ pub fn draw_picker(
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Render a help modal listing every hotkey, centered over the scene. Drawn on top of the
+/// rotating polytope as an opaque card (the same technique as [`draw_picker`]) so the wireframe
+/// behind it neither shows through nor tints the text.
+pub fn draw_help(frame: &mut Frame, area: Rect) {
+    let rows: [(&str, &str); 12] = [
+        ("↑ / ↓", "spin speed"),
+        ("+ / -", "zoom"),
+        ("[ / ]", "cycle outer polytope"),
+        ("{ / }", "cycle inner polytope"),
+        ("< / >", "inner size"),
+        ("/", "pick outer polytope"),
+        ("i", "pick inner polytope"),
+        ("I", "toggle inner on/off"),
+        ("x", "clear inner polytope"),
+        ("space", "pause / resume"),
+        ("? / h", "show this help"),
+        ("q / Esc", "quit"),
+    ];
+
+    let key_w = rows
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(4);
+    let mut lines: Vec<Line> = Vec::new();
+    for (key, desc) in rows {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{:<width$}", key, width = key_w + 2),
+                Style::default().fg(Color::Cyan).bg(Color::Black),
+            ),
+            Span::styled(
+                desc.to_string(),
+                Style::default().fg(Color::Gray).bg(Color::Black),
+            ),
+        ]));
+    }
+    lines.push(Line::from(Span::styled(
+        "  ? / h or Esc: close",
+        Style::default().fg(Color::DarkGray).bg(Color::Black),
+    )));
+
+    // Size the block to its content and center it over the scene.
+    let width = lines.iter().map(Line::width).max().unwrap_or(20);
+    let height = lines.len();
+
+    let block_w = (width as u16 + 4).min(area.width);
+    let block_h = (height as u16 + 2).min(area.height); // +2 for the top/bottom borders.
+    let x = area.x + (area.width.saturating_sub(block_w)) / 2;
+    let y = area.y + (area.height.saturating_sub(block_h)) / 2;
+    let rect = Rect::new(x, y, block_w, block_h);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Help ")
+        .style(Style::default().fg(Color::Gray).bg(Color::Black));
+
+    // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn
+    // behind it neither shows through nor tints the text.
+    {
+        let buf = frame.buffer_mut();
+        for y in rect.y..rect.y + rect.height {
+            buf.set_string(
+                rect.x,
+                y,
+                " ".repeat(rect.width as usize),
+                Style::default().fg(Color::White).bg(Color::Black),
+            );
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// Map a depth value to a cyan (outer) or amber (inner) shade; nearer points are brighter.
 fn shade(depth: f64, min_depth: f64, max_depth: f64, palette: Palette) -> Color {
     let t = if max_depth > min_depth {
@@ -507,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_polytope_renders_nested_polytope_with_chrome() {
+    fn draw_polytope_renders_nested_polytope() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -524,29 +570,17 @@ mod tests {
 
         terminal
             .draw(|frame| {
-                draw_polytope(
-                    frame,
-                    frame.area(),
-                    &outer,
-                    &rot,
-                    Some(&inner),
-                    true,
-                    1.0,
-                    false,
-                );
+                draw_polytope(frame, frame.area(), &outer, &rot, Some(&inner), 1.0, false);
             })
             .unwrap();
 
         let buf = terminal.backend().buffer();
-        let top_row: String = (0..120).map(|x| buf[(x, 0)].symbol()).collect();
-        assert!(top_row.contains(outer.name), "top_row: {top_row:?}");
-        assert!(top_row.contains(inner_poly.name), "top_row: {top_row:?}");
 
         // Both cyan (outer) and amber (inner) foreground colors should appear on the canvas.
         let mut has_cyan = false;
         let mut has_amber = false;
-        for y in 1..39 {
-            for x in 1..119 {
+        for y in 0..40 {
+            for x in 0..120 {
                 if let Color::Rgb(r, g, b) = buf[(x, y)].fg {
                     if r == 0 && g > 0 && g == b {
                         has_cyan = true;
@@ -558,6 +592,30 @@ mod tests {
         }
         assert!(has_cyan, "expected cyan outer wireframe cells");
         assert!(has_amber, "expected amber inner wireframe cells");
+    }
+
+    #[test]
+    fn draw_help_renders_hotkey_list() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        terminal
+            .draw(|frame| {
+                draw_help(frame, frame.area());
+            })
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let all_text: String = (0..30)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(all_text.contains("Help"));
+        assert!(all_text.contains("spin speed"));
+        assert!(all_text.contains("pick inner polytope"));
+        assert!(all_text.contains("show this help"));
     }
 
     #[test]

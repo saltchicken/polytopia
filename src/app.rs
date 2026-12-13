@@ -56,9 +56,8 @@ struct App {
     picker_cursor: usize,
     /// The picker tabs (one per family), computed once at startup.
     picker_tabs: Vec<PickerTab>,
-    /// Whether the window chrome (border + hotkey-hint title) is shown. Off by default;
-    /// toggled live with `b`.
-    show_chrome: bool,
+    /// Whether the help modal (hotkey list) is open. Toggled live with `?` or `h`.
+    help_open: bool,
     /// Whether the animation is frozen (toggled live with `space`).
     paused: bool,
     /// Zoom level applied to the viewport (>1 magnifies). Adjusted with `+`/`-`.
@@ -88,7 +87,7 @@ impl App {
             picker_tab: 0,
             picker_cursor: 0,
             picker_tabs,
-            show_chrome: false,
+            help_open: false,
             paused: false,
             zoom: 1.0,
             running: true,
@@ -279,6 +278,15 @@ impl App {
 
     /// Handle a single key press.
     fn on_key(&mut self, code: KeyCode) {
+        if self.help_open {
+            match code {
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('h') | KeyCode::Char('q') => {
+                    self.help_open = false;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.picker_open {
             self.on_picker_key(code);
             return;
@@ -304,7 +312,7 @@ impl App {
             KeyCode::Char('I') => self.toggle_inner(),
             KeyCode::Char('x') | KeyCode::Backspace | KeyCode::Delete => self.set_inner(None),
             KeyCode::Char(' ') => self.paused = !self.paused,
-            KeyCode::Char('b') => self.show_chrome = !self.show_chrome,
+            KeyCode::Char('?') | KeyCode::Char('h') => self.help_open = true,
             _ => {}
         }
     }
@@ -350,10 +358,12 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
                 app.current(),
                 &rot,
                 inner.as_ref(),
-                app.show_chrome,
                 app.zoom,
                 app.paused,
             );
+            if app.help_open {
+                render::draw_help(frame, area);
+            }
             if app.picker_open {
                 let current_index = match app.picker_target {
                     PickerTarget::Outer => Some(app.index),
@@ -381,7 +391,7 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
 
         // Advance the animation based on elapsed time so speed is frame-rate independent.
         // Skipped while paused so the shape holds still (the frame is still redrawn each tick,
-        // so toggling chrome or resizing stays responsive).
+        // so toggling the help modal or resizing stays responsive).
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f64();
         last_tick = now;
@@ -479,6 +489,30 @@ mod tests {
             app.on_key(KeyCode::Char('<'));
         }
         assert!((app.inner_scale - MIN_INNER_SCALE).abs() < 1e-12);
+    }
+
+    #[test]
+    fn help_modal_toggles_and_closes() {
+        let mut app = App::new();
+        assert!(!app.help_open);
+
+        // `?` opens the help modal.
+        app.on_key(KeyCode::Char('?'));
+        assert!(app.help_open);
+
+        // While open, other keys are ignored (e.g. `i` must not open the picker).
+        app.on_key(KeyCode::Char('i'));
+        assert!(!app.picker_open);
+
+        // `h` closes it again.
+        app.on_key(KeyCode::Char('h'));
+        assert!(!app.help_open);
+
+        // Reopen and close with Esc.
+        app.on_key(KeyCode::Char('?'));
+        assert!(app.help_open);
+        app.on_key(KeyCode::Esc);
+        assert!(!app.help_open);
     }
 
     #[test]

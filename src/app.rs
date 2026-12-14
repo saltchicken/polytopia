@@ -240,6 +240,21 @@ impl App {
         self.active_nested = (self.active_nested as isize + delta).rem_euclid(n as isize) as usize;
     }
 
+    /// The render-layer index (matching `build_draw_list`) for the currently active nested slot.
+    ///
+    /// Layer 0 is the outer polytope. Nested slots are assigned layers 1, 2, 3… in the order they
+    /// appear in the filtered non-empty list. This returns the layer that the active slot's
+    /// wireframe actually uses, so the badge color matches the on-screen hue.
+    fn active_hue_layer(&self) -> usize {
+        let before = self
+            .nested
+            .iter()
+            .take(self.active_nested)
+            .filter(|n| n.index.is_some())
+            .count();
+        1 + before
+    }
+
     /// Number of selectable items in the active tab.
     fn picker_item_count(&self) -> usize {
         self.picker_tabs
@@ -418,6 +433,15 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
                 &nested,
                 app.zoom,
                 app.paused,
+            );
+            // Always show which nested layer the editing keys target, so switching with `;`/`'`
+            // gives immediate visual feedback.
+            render::draw_layer_badge(
+                frame,
+                area,
+                app.active_nested,
+                app.nested.len(),
+                app.active_hue_layer(),
             );
             if app.help_open {
                 render::draw_help(frame, area);
@@ -607,6 +631,36 @@ mod tests {
         app.set_nested(0, None);
         assert_eq!(app.nested[0].index, None);
         assert_eq!(app.nested[1].index, Some(2));
+    }
+
+    #[test]
+    fn active_hue_layer_tracks_populated_slots() {
+        let mut app = App::new();
+
+        // No slots populated: every slot renders as layer 1 (first in the empty filtered list).
+        assert_eq!(app.active_nested, 0);
+        assert_eq!(app.active_hue_layer(), 1);
+
+        // Populate slot 0 only. Slot 0 is first → layer 1; slot 1 would be second → layer 2.
+        app.set_nested(0, Some(0));
+        assert_eq!(app.active_hue_layer(), 1); // active=0, no populated before it
+
+        app.cycle_active(1);
+        assert_eq!(app.active_nested, 1);
+        assert_eq!(app.active_hue_layer(), 2); // active=1, one populated before (slot 0)
+
+        // Populate slot 2 as well (slot 1 still empty). Filtered list: [slot0, slot2].
+        app.set_nested(2, Some(3));
+        assert_eq!(app.active_hue_layer(), 2); // active=1, still only slot 0 before it
+
+        // Switch to slot 2: filtered list position is 1 (after slot 0), so layer = 2.
+        app.cycle_active(1);
+        assert_eq!(app.active_nested, 2);
+        assert_eq!(app.active_hue_layer(), 2); // one populated before (slot 0)
+
+        // Now populate slot 1 too. Filtered list: [slot0, slot1, slot2].
+        app.set_nested(1, Some(5));
+        assert_eq!(app.active_hue_layer(), 3); // active=2, two populated before (slots 0,1)
     }
 
     #[test]

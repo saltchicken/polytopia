@@ -246,6 +246,44 @@ fn draw_paused_badge(frame: &mut Frame, area: Rect) {
         .set_stringn(x, area.y, " ⏸ PAUSED ", width as usize, style);
 }
 
+/// A solid, fully-bright color for a layer's base hue (used to tint the active-layer badge so it
+/// matches the concentric wireframe it refers to).
+fn layer_badge_color(layer: usize) -> Color {
+    let (r, g, b) = base_hue(layer);
+    Color::Rgb((255.0 * r) as u8, (255.0 * g) as u8, (255.0 * b) as u8)
+}
+
+/// Draw a small "layer N / M" indicator in the top-left of `area`, colored to match the active
+/// nested layer's wireframe hue so it is obvious which concentric layer the editing keys (`;`/`'`,
+/// `{`/`}`, etc.) currently target. Placed at the top-left so it never collides with the
+/// top-center PAUSED badge.
+///
+/// `hue_layer` is the render-layer index (0 = outer, 1+ = nested) that the active slot's wireframe
+/// actually uses in `build_draw_list`, computed by the caller via `App::active_hue_layer()`.
+pub fn draw_layer_badge(
+    frame: &mut Frame,
+    area: Rect,
+    active: usize,
+    total: usize,
+    hue_layer: usize,
+) {
+    if total == 0 || area.height == 0 {
+        return;
+    }
+    let text = format!(" layer {} / {} ", active + 1, total);
+    let width = (text.chars().count() as u16).min(area.width);
+    if width == 0 {
+        return;
+    }
+    let style = Style::default()
+        .bold()
+        .fg(layer_badge_color(hue_layer))
+        .bg(Color::Black);
+    frame
+        .buffer_mut()
+        .set_stringn(area.x, area.y, &text, width as usize, style);
+}
+
 /// Render the polytope-picker overlay: the active section's label at the top, then its
 /// polytopes below (other sections are reached by tabbing with ←/→, h/l, or Tab). The current
 /// polytope is marked and the cursor highlighted. Drawn on top of the scene as a centered modal.
@@ -321,10 +359,9 @@ pub fn draw_picker(
     let y = area.y + (area.height.saturating_sub(block_h)) / 2;
     let rect = Rect::new(x, y, block_w, block_h);
 
-    let title = if target.is_nested() {
-        " Choose nested polytope "
-    } else {
-        " Choose polytope "
+    let title = match target {
+        PickerTarget::Outer => " Choose polytope ".to_string(),
+        PickerTarget::Nested(slot) => format!(" Choose nested polytope [layer {}] ", slot + 1),
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -661,6 +698,46 @@ mod tests {
             .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect();
         assert!(all_text.contains("Choose nested polytope"));
+        assert!(all_text.contains("[layer 1]"));
         assert!(all_text.contains("x/Bksp clear"));
+    }
+
+    #[test]
+    fn draw_layer_badge_shows_active_layer_and_color() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Active slot index 1 of 3, all slots populated → hue_layer = 2 (magenta).
+        terminal
+            .draw(|frame| {
+                draw_layer_badge(frame, frame.area(), 1, 3, 2);
+            })
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let all_text: String = (0..30)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect();
+        assert!(all_text.contains("layer 2 / 3"));
+
+        // The badge is tinted with the wireframe's hue (magenta for hue_layer 2), not amber.
+        let mut has_magenta = false;
+        for y in 0..30 {
+            for x in 0..100 {
+                if let Color::Rgb(r, g, b) = buf[(x, y)].fg
+                    && r > 0
+                    && b > g
+                {
+                    has_magenta = true;
+                }
+            }
+        }
+        assert!(
+            has_magenta,
+            "expected the active-layer badge to use the wireframe's hue (magenta for layer 2)"
+        );
     }
 }

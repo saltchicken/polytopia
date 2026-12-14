@@ -21,37 +21,25 @@ const WORLD_HALF: f64 = 3.0;
 /// aspect ratio differs noticeably from 2:1.
 const CELL_ASPECT: f64 = 2.0;
 
-/// A nested polytope drawn inside the primary (outer) polytope. Each nested layer has its own
-/// rotation and relative scale so multiple shapes can be stacked concentrically.
-pub struct NestedPolytope<'a> {
+/// One polytope layer to render: a reference to the polytope plus its own rotation, scale, and
+/// slot index (used for its hue). All layers are equal — there is no special "outer" shape; the
+/// outermost is simply whichever layer has the largest scale.
+pub struct LayerPolytope<'a> {
     pub poly: &'a Polytope,
-    pub rot: &'a Rotation,
+    pub rot: Rotation,
     pub scale: f64,
+    /// Slot index (0-based) this layer occupies; determines its hue.
+    pub layer: usize,
 }
 
-/// Which polytope slot the picker overlay is selecting for: the outer shape, or one of the
-/// nested layers (by index).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerTarget {
-    Outer,
-    Nested(usize),
-}
-
-impl PickerTarget {
-    /// True when this target is a nested layer (as opposed to the outer polytope).
-    pub fn is_nested(&self) -> bool {
-        matches!(self, Self::Nested(_))
-    }
-}
-
-/// Base hue direction for a polytope layer. Layer 0 is the outer shape; layers 1.. are the nested
-/// shapes, each in a distinct color so concentric wireframes stay visually separable.
+/// Base hue direction for a polytope layer. Slot 0 (displayed as "layer 1") is cyan; each
+/// subsequent slot gets a distinct color so concentric wireframes stay visually separable.
 fn base_hue(layer: usize) -> (f64, f64, f64) {
     match layer {
-        0 => (0.0, 1.0, 1.0),   // cyan (outer)
-        1 => (1.0, 0.68, 0.12), // amber
-        2 => (1.0, 0.35, 0.75), // magenta
-        _ => (0.35, 1.0, 0.45), // green
+        0 => (0.0, 1.0, 1.0),   // cyan (layer 1)
+        1 => (1.0, 0.68, 0.12), // amber (layer 2)
+        2 => (1.0, 0.35, 0.75), // magenta (layer 3)
+        _ => (0.35, 1.0, 0.45), // green (layer 4+)
     }
 }
 
@@ -132,17 +120,11 @@ fn push_polytope_primitives(
     }
 }
 
-/// Build the combined, back-to-front sorted list of primitives for the outer polytope and any
-/// number of nested layers.
-fn build_draw_list(
-    poly: &Polytope,
-    rot: &Rotation,
-    nested: &[NestedPolytope<'_>],
-) -> Vec<DrawPrimitive> {
+/// Build the combined, back-to-front sorted list of primitives for all populated layers.
+fn build_draw_list(layers: &[LayerPolytope<'_>]) -> Vec<DrawPrimitive> {
     let mut primitives = Vec::new();
-    push_polytope_primitives(&mut primitives, poly, rot, 1.0, 0);
-    for (i, n) in nested.iter().enumerate() {
-        push_polytope_primitives(&mut primitives, n.poly, n.rot, n.scale, i + 1);
+    for l in layers.iter() {
+        push_polytope_primitives(&mut primitives, l.poly, &l.rot, l.scale, l.layer);
     }
     primitives.sort_by(|a, b| {
         a.depth()
@@ -152,27 +134,24 @@ fn build_draw_list(
     primitives
 }
 
-/// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
-/// Any nested layers in `nested` are also rendered inside `poly`, each in a contrasting palette,
-/// sorted back-to-front with the outer wireframe so near outer edges pass in front of the inner
-/// shapes.
+/// Render all populated layers into `area`, each shaded by depth so nearer edges are brighter.
+/// Layers are equal — there is no special "outer" shape; they are simply sorted back-to-front
+/// together so nearer edges pass in front of farther ones regardless of layer.
 ///
-/// The polytope fills the whole `area` (no surrounding border); hotkey help is shown in a
-/// separate modal (see [`draw_help`]). `zoom` scales the viewport (>1 magnifies, <1 shrinks), and
-/// when `paused` a small "PAUSED" badge is drawn over the scene.
+/// The polytopes fill the whole `area` (no surrounding border); hotkey help is shown in a separate
+/// modal (see [`draw_help`]). `zoom` scales the viewport (>1 magnifies, <1 shrinks), and when
+/// `paused` a small "PAUSED" badge is drawn over the scene.
 pub fn draw_polytope(
     frame: &mut Frame,
     area: Rect,
-    poly: &Polytope,
-    rot: &Rotation,
-    nested: &[NestedPolytope<'_>],
+    layers: &[LayerPolytope<'_>],
     zoom: f64,
     paused: bool,
 ) {
-    let primitives = build_draw_list(poly, rot, nested);
+    let primitives = build_draw_list(layers);
 
-    // Fit the polytope to the area with a true 1:1 aspect ratio so it keeps its proportions on any
-    // terminal shape and is never stretched. The bounds compensate for both the window's
+    // Fit the polytopes to the area with a true 1:1 aspect ratio so they keep their proportions on
+    // any terminal shape and are never stretched. The bounds compensate for both the window's
     // dimensions and the ~2:1 cell aspect ratio. Zoom scales the viewport half-extent: >1 magnifies.
     let inner_area = area;
     let world_half = WORLD_HALF / zoom;
@@ -208,7 +187,7 @@ pub fn draw_polytope(
 }
 
 /// Compute the world-space x/y bounds for a `width`×`height` cell area given a viewport half-extent,
-/// preserving a true 1:1 aspect ratio so the polytope is never stretched on non-square terminals.
+/// preserving a true 1:1 aspect ratio so the polytopes are never stretched on non-square terminals.
 ///
 /// The window's *visual* aspect ratio is `(width / height) / CELL_ASPECT`, because each character
 /// cell is ~2× taller than wide. Whichever axis is the limiting dimension keeps the full half-extent;
@@ -246,27 +225,18 @@ fn draw_paused_badge(frame: &mut Frame, area: Rect) {
         .set_stringn(x, area.y, " ⏸ PAUSED ", width as usize, style);
 }
 
-/// A solid, fully-bright color for a layer's base hue (used to tint the active-layer badge so it
-/// matches the concentric wireframe it refers to).
+/// A solid, fully-bright color for a layer's base hue (used to tint the active-layer badge and the
+/// picker's current-item marker so they match the concentric wireframe they refer to).
 fn layer_badge_color(layer: usize) -> Color {
     let (r, g, b) = base_hue(layer);
     Color::Rgb((255.0 * r) as u8, (255.0 * g) as u8, (255.0 * b) as u8)
 }
 
 /// Draw a small "layer N / M" indicator in the top-left of `area`, colored to match the active
-/// nested layer's wireframe hue so it is obvious which concentric layer the editing keys (`;`/`'`,
-/// `{`/`}`, etc.) currently target. Placed at the top-left so it never collides with the
-/// top-center PAUSED badge.
-///
-/// `hue_layer` is the render-layer index (0 = outer, 1+ = nested) that the active slot's wireframe
-/// actually uses in `build_draw_list`, computed by the caller via `App::active_hue_layer()`.
-pub fn draw_layer_badge(
-    frame: &mut Frame,
-    area: Rect,
-    active: usize,
-    total: usize,
-    hue_layer: usize,
-) {
+/// layer's wireframe hue so it is obvious which concentric layer the editing keys (`;`/`'`, `[`/`]`,
+/// etc.) currently target. Placed at the top-left so it never collides with the top-center PAUSED
+/// badge.
+pub fn draw_layer_badge(frame: &mut Frame, area: Rect, active: usize, total: usize) {
     if total == 0 || area.height == 0 {
         return;
     }
@@ -277,7 +247,7 @@ pub fn draw_layer_badge(
     }
     let style = Style::default()
         .bold()
-        .fg(layer_badge_color(hue_layer))
+        .fg(layer_badge_color(active))
         .bg(Color::Black);
     frame
         .buffer_mut()
@@ -296,19 +266,17 @@ pub fn draw_picker(
     active_tab: usize,
     cursor: usize,
     current_index: Option<usize>,
-    target: PickerTarget,
+    target: usize,
 ) {
     // Build the display lines.
     //
     // Every span pins an explicit foreground *and* background. Relying on ratatui's default
     // (`Color::Reset`) would make a cell fall back to the terminal's ambient color — which, in
-    // these rows, is being set by the cyan wireframe drawn behind the modal — so the text would
-    // appear tinted by the polytope. An explicit `bg(Color::Black)` also keeps the modal opaque.
+    // these rows, is being set by the wireframe drawn behind the modal — so the text would appear
+    // tinted by the polytope. An explicit `bg(Color::Black)` also keeps the modal opaque.
     let mut lines: Vec<Line> = Vec::new();
-    let current_fg = match target {
-        PickerTarget::Outer => Color::Cyan,
-        PickerTarget::Nested(_) => Color::Yellow,
-    };
+    // The "current" marker uses the target layer's hue so it matches that layer's wireframe.
+    let current_fg = layer_badge_color(target);
 
     // Only the active section is shown at the top (its full label), followed by its items.
     if let Some(tab) = tabs.get(active_tab) {
@@ -339,11 +307,7 @@ pub fn draw_picker(
         }
     }
 
-    let hint = if target.is_nested() {
-        "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · x/Bksp clear · Esc close"
-    } else {
-        "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · Esc close"
-    };
+    let hint = "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · x/Bksp clear · Esc close";
     lines.push(Line::from(Span::styled(
         hint,
         Style::default().fg(Color::DarkGray).bg(Color::Black),
@@ -359,19 +323,16 @@ pub fn draw_picker(
     let y = area.y + (area.height.saturating_sub(block_h)) / 2;
     let rect = Rect::new(x, y, block_w, block_h);
 
-    let title = match target {
-        PickerTarget::Outer => " Choose polytope ".to_string(),
-        PickerTarget::Nested(slot) => format!(" Choose nested polytope [layer {}] ", slot + 1),
-    };
+    let title = format!(" Choose polytope [layer {}] ", target + 1);
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
         .style(Style::default().fg(Color::Gray).bg(Color::Black));
 
-    // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn
-    // behind it neither shows through nor tints the text. A `Block` only restyles the cells
-    // already there; it does not clear their glyphs, so we explicitly overwrite them with blank
-    // cells that pin both an opaque black background and a concrete foreground (no `Color::Reset`).
+    // Fill the modal area with a solid, fully-specified background so the rotating polytopes drawn
+    // behind it neither show through nor tint the text. A `Block` only restyles the cells already
+    // there; it does not clear their glyphs, so we explicitly overwrite them with blank cells that
+    // pin both an opaque black background and a concrete foreground (no `Color::Reset`).
     {
         let buf = frame.buffer_mut();
         for y in rect.y..rect.y + rect.height {
@@ -386,21 +347,19 @@ pub fn draw_picker(
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-/// Render a help modal listing every hotkey, centered over the scene. Drawn on top of the
-/// rotating polytope as an opaque card (the same technique as [`draw_picker`]) so the wireframe
-/// behind it neither shows through nor tints the text.
+/// Render a help modal listing every hotkey, centered over the scene. Drawn on top of the rotating
+/// polytopes as an opaque card (the same technique as [`draw_picker`]) so the wireframe behind it
+/// neither shows through nor tints the text.
 pub fn draw_help(frame: &mut Frame, area: Rect) {
-    let rows: [(&str, &str); 13] = [
+    let rows: [(&str, &str); 11] = [
         ("↑ / ↓", "spin speed"),
         ("+ / -", "zoom"),
-        ("[ / ]", "cycle outer polytope"),
-        ("; / '", "switch nested layer"),
-        ("{ / }", "cycle active nested polytope"),
-        ("< / >", "active nested size"),
-        ("/", "pick outer polytope"),
-        ("i", "pick active nested polytope"),
-        ("I", "toggle active nested on/off"),
-        ("x", "clear active nested polytope"),
+        ("[ / ]", "cycle active layer polytope"),
+        ("< / >", "active layer size"),
+        ("/", "pick active layer polytope"),
+        ("I", "toggle active layer on/off"),
+        ("x", "clear active layer"),
+        ("; / '", "switch active layer"),
         ("space", "pause / resume"),
         ("? / h", "show this help"),
         ("q / Esc", "quit"),
@@ -444,8 +403,8 @@ pub fn draw_help(frame: &mut Frame, area: Rect) {
         .title(" Help ")
         .style(Style::default().fg(Color::Gray).bg(Color::Black));
 
-    // Fill the modal area with a solid, fully-specified background so the rotating polytope drawn
-    // behind it neither shows through nor tints the text.
+    // Fill the modal area with a solid, fully-specified background so the rotating polytopes drawn
+    // behind it neither show through nor tint the text.
     {
         let buf = frame.buffer_mut();
         for y in rect.y..rect.y + rect.height {
@@ -512,7 +471,7 @@ mod tests {
     #[test]
     fn pixels_per_world_unit_are_equal() {
         // The core invariant: for any window, one world unit maps to the same number of pixels on
-        // both axes (accounting for the ~2:1 cell aspect ratio), so the polytope is never stretched.
+        // both axes (accounting for the ~2:1 cell aspect ratio), so the polytopes are never stretched.
         let (xb, yb) = viewport_bounds(100, 30, 3.0);
         let x_range = xb[1] - xb[0];
         let y_range = yb[1] - yb[0];
@@ -531,21 +490,26 @@ mod tests {
 
     #[test]
     fn build_draw_list_includes_all_layers_and_sorts_by_depth() {
-        let outer = Polytope::cube();
-        let inner_poly = Polytope::tetrahedron();
-        let rot = Rotation::identity();
-        let nested = [NestedPolytope {
-            poly: &inner_poly,
-            rot: &rot,
-            scale: 0.45,
-        }];
-        let list = build_draw_list(&outer, &rot, &nested);
+        let a = Polytope::cube();
+        let b = Polytope::tetrahedron();
+        let layers = [
+            LayerPolytope {
+                poly: &a,
+                rot: Rotation::identity(),
+                scale: 1.0,
+                layer: 0,
+            },
+            LayerPolytope {
+                poly: &b,
+                rot: Rotation::identity(),
+                scale: 0.45,
+                layer: 1,
+            },
+        ];
+        let list = build_draw_list(&layers);
 
-        // Total primitives = outer edges + outer vertices + inner edges + inner vertices.
-        let expected_len = outer.edges.len()
-            + outer.vertices.len()
-            + inner_poly.edges.len()
-            + inner_poly.vertices.len();
+        // Total primitives = layer A edges + vertices + layer B edges + vertices.
+        let expected_len = a.edges.len() + a.vertices.len() + b.edges.len() + b.vertices.len();
         assert_eq!(list.len(), expected_len);
 
         // Must be monotonically non-decreasing in depth (back-to-front painter's order).
@@ -560,72 +524,94 @@ mod tests {
     }
 
     #[test]
-    fn nested_polytope_projects_within_outer_extent() {
-        let outer = Polytope::cube();
-        let inner_poly = Polytope::cube();
-        let rot = Rotation::identity();
-        let nested = [NestedPolytope {
-            poly: &inner_poly,
-            rot: &rot,
-            scale: 0.45,
+    fn layers_project_within_their_own_extent() {
+        let a = Polytope::cube();
+        let b = Polytope::cube();
+        let big = [LayerPolytope {
+            poly: &a,
+            rot: Rotation::identity(),
+            scale: 1.0,
+            layer: 0,
         }];
-        let outer_only = build_draw_list(&outer, &rot, &[]);
-        let with_inner = build_draw_list(&outer, &rot, &nested);
+        let both = [
+            LayerPolytope {
+                poly: &a,
+                rot: Rotation::identity(),
+                scale: 1.0,
+                layer: 0,
+            },
+            LayerPolytope {
+                poly: &b,
+                rot: Rotation::identity(),
+                scale: 0.45,
+                layer: 1,
+            },
+        ];
+        let big_only = build_draw_list(&big);
+        let with_small = build_draw_list(&both);
 
-        let max_outer_depth = outer_only
+        let max_big_depth = big_only
             .iter()
             .map(DrawPrimitive::depth)
             .fold(f64::NEG_INFINITY, f64::max);
-        let min_outer_depth = outer_only
+        let min_big_depth = big_only
             .iter()
             .map(DrawPrimitive::depth)
             .fold(f64::INFINITY, f64::min);
 
-        // Outer front-most primitives must still sit strictly in front of the inner cube, and
-        // outer back-most primitives strictly behind it.
-        assert!(with_inner.last().unwrap().depth() == max_outer_depth);
-        assert!(with_inner.first().unwrap().depth() == min_outer_depth);
+        // The larger layer's front-most primitives still sit in front of the smaller one, and its
+        // back-most primitives strictly behind it.
+        assert!(with_small.last().unwrap().depth() == max_big_depth);
+        assert!(with_small.first().unwrap().depth() == min_big_depth);
     }
 
     #[test]
     fn layers_produce_distinct_colors() {
-        let outer = shade(1.0, 0.0, 1.0, 0);
-        let nested = shade(1.0, 0.0, 1.0, 1);
-        assert_ne!(outer, nested);
-        assert_eq!(outer, Color::Rgb(0, 255, 255));
+        let l1 = shade(1.0, 0.0, 1.0, 0);
+        let l2 = shade(1.0, 0.0, 1.0, 1);
+        assert_ne!(l1, l2);
+        assert_eq!(l1, Color::Rgb(0, 255, 255));
         // Each layer must be a distinct hue.
-        let l2 = shade(1.0, 0.0, 1.0, 2);
-        let l3 = shade(1.0, 0.0, 1.0, 3);
-        assert_ne!(outer, l2);
-        assert_ne!(nested, l2);
+        let l3 = shade(1.0, 0.0, 1.0, 2);
+        let l4 = shade(1.0, 0.0, 1.0, 3);
+        assert_ne!(l1, l3);
         assert_ne!(l2, l3);
+        assert_ne!(l3, l4);
     }
 
     #[test]
-    fn draw_polytope_renders_nested_polytope() {
+    fn draw_polytope_renders_all_layers() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
-        let outer = Polytope::tesseract();
-        let inner_poly = Polytope::octahedron();
-        let rot = Rotation::identity();
-        let nested = [NestedPolytope {
-            poly: &inner_poly,
-            rot: &rot,
-            scale: 0.45,
-        }];
+        let a = Polytope::tesseract();
+        let b = Polytope::octahedron();
+        let layers = [
+            LayerPolytope {
+                poly: &a,
+                rot: Rotation::identity(),
+                scale: 1.0,
+                layer: 0,
+            },
+            LayerPolytope {
+                poly: &b,
+                rot: Rotation::identity(),
+                scale: 0.45,
+                layer: 1,
+            },
+        ];
 
         terminal
             .draw(|frame| {
-                draw_polytope(frame, frame.area(), &outer, &rot, &nested, 1.0, false);
+                draw_polytope(frame, frame.area(), &layers, 1.0, false);
             })
             .unwrap();
 
         let buf = terminal.backend().buffer();
 
-        // Both cyan (outer) and amber (inner) foreground colors should appear on the canvas.
+        // Both cyan (layer 1) and amber (layer 2) foreground colors should appear on the canvas.
         let mut has_cyan = false;
         let mut has_amber = false;
         for y in 0..40 {
@@ -639,8 +625,8 @@ mod tests {
                 }
             }
         }
-        assert!(has_cyan, "expected cyan outer wireframe cells");
-        assert!(has_amber, "expected amber inner wireframe cells");
+        assert!(has_cyan, "expected cyan layer-1 wireframe cells");
+        assert!(has_amber, "expected amber layer-2 wireframe cells");
     }
 
     #[test]
@@ -663,13 +649,13 @@ mod tests {
             .collect();
         assert!(all_text.contains("Help"));
         assert!(all_text.contains("spin speed"));
-        assert!(all_text.contains("pick active nested polytope"));
-        assert!(all_text.contains("switch nested layer"));
+        assert!(all_text.contains("cycle active layer polytope"));
+        assert!(all_text.contains("switch active layer"));
         assert!(all_text.contains("show this help"));
     }
 
     #[test]
-    fn draw_picker_renders_inner_title() {
+    fn draw_picker_renders_layer_title() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -680,16 +666,7 @@ mod tests {
 
         terminal
             .draw(|frame| {
-                draw_picker(
-                    frame,
-                    frame.area(),
-                    &polytopes,
-                    &tabs,
-                    0,
-                    0,
-                    Some(0),
-                    PickerTarget::Nested(0),
-                );
+                draw_picker(frame, frame.area(), &polytopes, &tabs, 0, 0, Some(0), 0);
             })
             .unwrap();
 
@@ -697,7 +674,7 @@ mod tests {
         let all_text: String = (0..30)
             .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect();
-        assert!(all_text.contains("Choose nested polytope"));
+        assert!(all_text.contains("Choose polytope"));
         assert!(all_text.contains("[layer 1]"));
         assert!(all_text.contains("x/Bksp clear"));
     }
@@ -710,10 +687,10 @@ mod tests {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
 
-        // Active slot index 1 of 3, all slots populated → hue_layer = 2 (magenta).
+        // Active slot index 2 of 4 → hue for layer 3 (magenta).
         terminal
             .draw(|frame| {
-                draw_layer_badge(frame, frame.area(), 1, 3, 2);
+                draw_layer_badge(frame, frame.area(), 2, 4);
             })
             .unwrap();
 
@@ -721,9 +698,9 @@ mod tests {
         let all_text: String = (0..30)
             .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect();
-        assert!(all_text.contains("layer 2 / 3"));
+        assert!(all_text.contains("layer 3 / 4"));
 
-        // The badge is tinted with the wireframe's hue (magenta for hue_layer 2), not amber.
+        // The badge is tinted with the active layer's hue (magenta for slot index 2), not amber.
         let mut has_magenta = false;
         for y in 0..30 {
             for x in 0..100 {
@@ -737,7 +714,7 @@ mod tests {
         }
         assert!(
             has_magenta,
-            "expected the active-layer badge to use the wireframe's hue (magenta for layer 2)"
+            "expected the active-layer badge to use the wireframe's hue (magenta for slot 2)"
         );
     }
 }

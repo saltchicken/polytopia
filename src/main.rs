@@ -7,11 +7,13 @@
 //! Controls: `↑`/`↓` speed up/slow down · `+`/`-` zoom in/out · `[`/`]` previous/next polytope ·
 //! `/` (or `Tab`) open the polytope picker — `j`/`k` or `↑`/`↓` to move, `Enter` to select, `Esc`
 //! to close · `i` pick an inner polytope (`{`/`}` cycle, `I` toggle, `<`/`>` resize, `x` clear) ·
+//! `s` save the current settings as a preset (auto-reloaded on next start) ·
 //! `space` pause/resume · `b` toggle border · `q` or `Esc` quits.
 
 mod app;
 mod geometry;
 mod polytopes;
+mod preset;
 mod render;
 
 use std::io;

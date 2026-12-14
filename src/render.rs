@@ -225,6 +225,26 @@ fn draw_paused_badge(frame: &mut Frame, area: Rect) {
         .set_stringn(x, area.y, " ⏸ PAUSED ", width as usize, style);
 }
 
+/// Draw a transient status message (e.g. "Preset saved") centered along the bottom edge of `area`,
+/// readable over the wireframe. Placed at the bottom so it never collides with the top-center
+/// PAUSED badge or the top-left layer badge.
+pub fn draw_status(frame: &mut Frame, area: Rect, msg: &str) {
+    if area.height == 0 {
+        return;
+    }
+    let text = format!(" {msg} ");
+    let width = (text.chars().count() as u16).min(area.width);
+    if width == 0 {
+        return;
+    }
+    let style = Style::default().bold().fg(Color::Black).bg(Color::Green);
+    let x = area.x + (area.width.saturating_sub(width)) / 2;
+    let y = area.y + area.height - 1;
+    frame
+        .buffer_mut()
+        .set_stringn(x, y, &text, width as usize, style);
+}
+
 /// A solid, fully-bright color for a layer's base hue (used to tint the active-layer badge and the
 /// picker's current-item marker so they match the concentric wireframe they refer to).
 fn layer_badge_color(layer: usize) -> Color {
@@ -351,7 +371,7 @@ pub fn draw_picker(
 /// polytopes as an opaque card (the same technique as [`draw_picker`]) so the wireframe behind it
 /// neither shows through nor tints the text.
 pub fn draw_help(frame: &mut Frame, area: Rect) {
-    let rows: [(&str, &str); 11] = [
+    let rows: [(&str, &str); 12] = [
         ("↑ / ↓", "spin speed"),
         ("+ / -", "zoom"),
         ("[ / ]", "cycle active layer polytope"),
@@ -361,6 +381,7 @@ pub fn draw_help(frame: &mut Frame, area: Rect) {
         ("x", "clear active layer"),
         ("; / '", "switch active layer"),
         ("space", "pause / resume"),
+        ("s", "save settings as preset"),
         ("? / h", "show this help"),
         ("q / Esc", "quit"),
     ];

@@ -8,6 +8,7 @@ use ratatui::DefaultTerminal;
 
 use crate::geometry::{Plane, Rotation};
 use crate::polytopes::{PickerTab, Polytope};
+use crate::preset::{self, Preset};
 use crate::render::{self, LayerPolytope};
 
 /// Frame interval for the animation loop (~60 fps).
@@ -105,6 +106,8 @@ struct App {
     paused: bool,
     /// Zoom level applied to the viewport (>1 magnifies). Adjusted with `+`/`-`.
     zoom: f64,
+    /// A transient status message (e.g. "Preset saved") and the instant it expires.
+    status: Option<(String, Instant)>,
     running: bool,
 }
 
@@ -131,6 +134,7 @@ impl App {
             help_open: false,
             paused: false,
             zoom: 1.0,
+            status: None,
             running: true,
         }
     }
@@ -264,6 +268,57 @@ impl App {
         self.picker_open = false;
     }
 
+    /// Capture the current user-adjustable settings into a [`Preset`].
+    fn snapshot(&self) -> Preset {
+        Preset {
+            version: preset::PRESET_VERSION,
+            active: self.active,
+            speed: self.scale,
+            zoom: self.zoom,
+            layers: self
+                .layers
+                .iter()
+                .map(|l| preset::LayerPreset {
+                    poly: l.poly,
+                    scale: l.scale,
+                })
+                .collect(),
+        }
+    }
+
+    /// Restore settings from a [`Preset`], clamping every value into its valid range and ignoring
+    /// out-of-range polytope indices so a stale or hand-edited file can never panic the app.
+    fn apply_preset(&mut self, p: &Preset) {
+        if self.layers.is_empty() {
+            return;
+        }
+        self.active = p.active.min(self.layers.len() - 1);
+        self.scale = p.speed.clamp(MIN_SCALE, MAX_SCALE);
+        self.zoom = p.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        for (slot, lp) in self.layers.iter_mut().zip(p.layers.iter()) {
+            slot.poly = lp.poly.filter(|&i| i < self.polytopes.len());
+            if let Some(i) = slot.poly {
+                slot.last = Some(i);
+                slot.reset_spin(&self.polytopes[i]);
+            }
+            slot.scale = lp.scale.clamp(MIN_LAYER_SCALE, MAX_LAYER_SCALE);
+        }
+    }
+
+    /// Save the current settings as the preset and flash a confirmation (or error) message.
+    fn save_preset(&mut self) {
+        let preset = self.snapshot();
+        match preset::save(&preset) {
+            Ok(()) => self.flash("Preset saved"),
+            Err(e) => self.flash(format!("Save failed: {e}")),
+        }
+    }
+
+    /// Show a transient status message for ~2 seconds.
+    fn flash(&mut self, msg: impl Into<String>) {
+        self.status = Some((msg.into(), Instant::now() + Duration::from_secs(2)));
+    }
+
     /// Handle a single key press.
     fn on_key(&mut self, code: KeyCode) {
         if self.help_open {
@@ -309,6 +364,7 @@ impl App {
                 self.set_layer(self.active, None)
             }
             KeyCode::Char(' ') => self.paused = !self.paused,
+            KeyCode::Char('s') => self.save_preset(),
             KeyCode::Char('?') | KeyCode::Char('h') => self.help_open = true,
             _ => {}
         }
@@ -335,9 +391,20 @@ impl App {
 /// Run the TUI event loop until the user quits.
 pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
     let mut app = App::new();
+    // Reload the saved preset (if any) so the last settings are restored on startup. A corrupt or
+    // version-mismatched file is ignored rather than fatal, falling back to the defaults.
+    if let Ok(Some(preset)) = preset::load() {
+        app.apply_preset(&preset);
+    }
     let mut last_tick = Instant::now();
 
     while app.running {
+        // Expire any status message whose window has elapsed.
+        if let Some((_, until)) = app.status
+            && Instant::now() >= until
+        {
+            app.status = None;
+        }
         // Collect the populated layers (each with its own rotation, scale, and slot index for hue).
         let rendered: Vec<LayerPolytope> = app
             .layers
@@ -359,6 +426,9 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
             render::draw_layer_badge(frame, area, app.active, app.layers.len());
             if app.help_open {
                 render::draw_help(frame, area);
+            }
+            if let Some((msg, _)) = &app.status {
+                render::draw_status(frame, area, msg);
             }
             if app.picker_open {
                 let current_index = app.layers.get(app.picker_target).and_then(|l| l.poly);
@@ -547,6 +617,60 @@ mod tests {
         app.set_layer(1, None);
         assert_eq!(app.layers[1].poly, None);
         assert_eq!(app.layers[2].poly, Some(3));
+    }
+
+    #[test]
+    fn preset_snapshot_round_trips_into_fresh_app() {
+        let mut app = App::new();
+        // Build a distinctive configuration.
+        app.set_layer(0, Some(2));
+        app.layers[0].scale = 0.7;
+        app.set_layer(1, Some(5));
+        app.scale = 2.0;
+        app.zoom = 3.0;
+        app.active = 1;
+
+        let preset = app.snapshot();
+
+        // A fresh app should differ, then match after applying the preset.
+        let mut fresh = App::new();
+        assert_ne!(fresh.scale, 2.0);
+        fresh.apply_preset(&preset);
+        assert_eq!(fresh.layers[0].poly, Some(2));
+        assert!((fresh.layers[0].scale - 0.7).abs() < 1e-12);
+        assert_eq!(fresh.layers[1].poly, Some(5));
+        assert!((fresh.scale - 2.0).abs() < 1e-12);
+        assert!((fresh.zoom - 3.0).abs() < 1e-12);
+        assert_eq!(fresh.active, 1);
+    }
+
+    #[test]
+    fn apply_preset_clamps_and_ignores_bad_indices() {
+        let mut app = App::new();
+        let preset = Preset {
+            version: preset::PRESET_VERSION,
+            active: 99,   // out of range
+            speed: 100.0, // above MAX_SCALE
+            zoom: 0.0,    // below MIN_ZOOM
+            layers: vec![
+                preset::LayerPreset {
+                    poly: Some(usize::MAX),
+                    scale: 5.0,
+                }, // bad index + over-scale
+                preset::LayerPreset {
+                    poly: None,
+                    scale: 0.0,
+                },
+            ],
+        };
+        app.apply_preset(&preset);
+        assert_eq!(app.active, MAX_LAYERS - 1);
+        assert!((app.scale - MAX_SCALE).abs() < 1e-12);
+        assert!((app.zoom - MIN_ZOOM).abs() < 1e-12);
+        // Bad polytope index is dropped to None; scale clamped into bounds.
+        assert_eq!(app.layers[0].poly, None);
+        assert!((app.layers[0].scale - MAX_LAYER_SCALE).abs() < 1e-12);
+        assert!((app.layers[1].scale - MIN_LAYER_SCALE).abs() < 1e-12);
     }
 
     #[test]

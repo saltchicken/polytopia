@@ -8,7 +8,7 @@ use ratatui::DefaultTerminal;
 
 use crate::geometry::{Plane, Rotation};
 use crate::polytopes::{PickerTab, Polytope};
-use crate::render::{self, InnerPolytope, PickerTarget};
+use crate::render::{self, NestedPolytope, PickerTarget};
 
 /// Frame interval for the animation loop (~60 fps).
 const TICK: Duration = Duration::from_millis(16);
@@ -18,32 +18,79 @@ const MAX_SCALE: f64 = 5.0;
 /// Zoom bounds (adjusted with +/-): >1 magnifies the polytope, <1 shrinks it.
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 4.0;
-/// Relative scale bounds for the optional inner polytope (adjusted with `<`/`>` or `,`/`.`).
-const DEFAULT_INNER_SCALE: f64 = 0.45;
-const MIN_INNER_SCALE: f64 = 0.20;
-const MAX_INNER_SCALE: f64 = 0.85;
-const INNER_SCALE_STEP: f64 = 0.05;
+/// Maximum number of nested polytopes that can be drawn inside the outer one.
+const MAX_NESTED: usize = 3;
+/// Relative scale bounds for a nested polytope (adjusted with `<`/`>` or `,`/`.`).
+const DEFAULT_NESTED_SCALE: f64 = 0.45;
+const MIN_NESTED_SCALE: f64 = 0.20;
+const MAX_NESTED_SCALE: f64 = 0.85;
+const NESTED_SCALE_STEP: f64 = 0.05;
+
+/// One nested polytope slot: an optional polytope plus its independent relative scale and spin.
+struct Nested {
+    /// The selected polytope, or `None` if this layer is empty.
+    index: Option<usize>,
+    /// Most recently selected polytope, restored when toggling with `I`.
+    last: Option<usize>,
+    /// Relative radius multiplier (fraction of the outer radius).
+    scale: f64,
+    /// Animated planes for this layer (chosen by its dimension).
+    planes: [Plane; 2],
+    /// Current angle (radians) for each animated plane.
+    angles: [f64; 2],
+    /// Base spin speed (rad/s) for each animated plane.
+    speeds: [f64; 2],
+}
+
+impl Nested {
+    fn new() -> Self {
+        Self {
+            index: None,
+            last: None,
+            scale: DEFAULT_NESTED_SCALE,
+            planes: [Plane::YZ, Plane::XZ],
+            angles: [0.0; 2],
+            speeds: [-0.9, 0.7],
+        }
+    }
+
+    /// Pick dimension-appropriate planes and counter-rotating speeds for this layer's polytope.
+    fn reset_spin(&mut self, poly: &Polytope) {
+        if poly.is_3d() {
+            self.planes = [Plane::YZ, Plane::XZ];
+            self.speeds = [-0.9, 0.7];
+        } else {
+            self.planes = [Plane::XW, Plane::YZ];
+            self.speeds = [-1.0, 0.9];
+        }
+        self.angles = [0.0; 2];
+    }
+
+    /// The combined rotation to apply this frame to this layer.
+    fn rotation(&self) -> Rotation {
+        Rotation {
+            steps: vec![
+                (self.planes[0], self.angles[0]),
+                (self.planes[1], self.angles[1]),
+            ],
+        }
+    }
+}
 
 /// All the mutable state the TUI needs between frames.
 struct App {
     polytopes: Vec<Polytope>,
     index: usize,
-    /// Optional polytope rendered inside the primary (outer) polytope.
-    inner_index: Option<usize>,
-    /// Most recently selected inner polytope, restored when toggling with `I`.
-    last_inner: Option<usize>,
-    /// Relative radius multiplier for the inner polytope (fraction of outer radius).
-    inner_scale: f64,
+    /// Nested polytopes drawn inside the outer one (up to [`MAX_NESTED`]).
+    nested: Vec<Nested>,
+    /// Which nested slot the size/cycle/picker keys currently target.
+    active_nested: usize,
     /// The two planes we animate (chosen by the current polytope's dimension).
     planes: [Plane; 2],
     /// Current angle (radians) for each animated plane.
     angles: [f64; 2],
     /// Base spin speed (rad/s) for each animated plane.
     speeds: [f64; 2],
-    /// Animated planes, angles, and speeds for the inner polytope.
-    inner_planes: [Plane; 2],
-    inner_angles: [f64; 2],
-    inner_speeds: [f64; 2],
     /// Global speed multiplier applied to `speeds` (↑/↓).
     scale: f64,
     /// Whether the polytope-picker overlay is open.
@@ -72,15 +119,11 @@ impl App {
         let mut app = Self {
             polytopes,
             index: 0,
-            inner_index: None,
-            last_inner: None,
-            inner_scale: DEFAULT_INNER_SCALE,
+            nested: (0..MAX_NESTED).map(|_| Nested::new()).collect(),
+            active_nested: 0,
             planes: [Plane::YZ, Plane::XZ],
             angles: [0.0; 2],
             speeds: [0.6, 1.0],
-            inner_planes: [Plane::YZ, Plane::XZ],
-            inner_angles: [0.0; 2],
-            inner_speeds: [-0.9, 0.7],
             scale: 1.0,
             picker_open: false,
             picker_target: PickerTarget::Outer,
@@ -101,11 +144,6 @@ impl App {
         &self.polytopes[self.index]
     }
 
-    /// The currently selected inner polytope, if any.
-    fn inner(&self) -> Option<&Polytope> {
-        self.inner_index.map(|i| &self.polytopes[i])
-    }
-
     /// Pick the animated planes and reset angles/speeds for the current polytope's dimension.
     fn reset_spin(&mut self) {
         if self.current().is_3d() {
@@ -120,37 +158,28 @@ impl App {
         self.angles = [0.0; 2];
     }
 
-    /// Pick dimension-appropriate planes and counter-rotating speeds for the inner polytope.
-    fn reset_inner_spin(&mut self) {
-        let Some(inner) = self.inner() else {
+    /// Set or clear nested slot `slot`, resetting its spin when enabled.
+    fn set_nested(&mut self, slot: usize, index: Option<usize>) {
+        let Some(n) = self.nested.get_mut(slot) else {
             return;
         };
-        if inner.is_3d() {
-            self.inner_planes = [Plane::YZ, Plane::XZ];
-            self.inner_speeds = [-0.9, 0.7];
-        } else {
-            self.inner_planes = [Plane::XW, Plane::YZ];
-            self.inner_speeds = [-1.0, 0.9];
-        }
-        self.inner_angles = [0.0; 2];
-    }
-
-    /// Set or clear the inner polytope, resetting its spin when enabled.
-    fn set_inner(&mut self, index: Option<usize>) {
-        self.inner_index = index;
+        n.index = index;
         if let Some(i) = index {
-            self.last_inner = Some(i);
-            self.reset_inner_spin();
+            n.last = Some(i);
+            n.reset_spin(&self.polytopes[i]);
         }
     }
 
-    /// Toggle the inner polytope on/off, remembering the most recent choice.
-    fn toggle_inner(&mut self) {
-        if self.inner_index.is_some() {
-            self.set_inner(None);
+    /// Toggle nested slot `slot` on/off, remembering the most recent choice.
+    fn toggle_nested(&mut self, slot: usize) {
+        let Some(n) = self.nested.get(slot) else {
+            return;
+        };
+        if n.index.is_some() {
+            self.set_nested(slot, None);
         } else {
-            let fallback = self.last_inner.unwrap_or(self.index);
-            self.set_inner(Some(fallback));
+            let fallback = n.last.unwrap_or(self.index);
+            self.set_nested(slot, Some(fallback));
         }
     }
 
@@ -164,22 +193,16 @@ impl App {
         }
     }
 
-    /// The combined rotation to apply this frame to the inner polytope.
-    fn inner_rotation(&self) -> Rotation {
-        Rotation {
-            steps: vec![
-                (self.inner_planes[0], self.inner_angles[0]),
-                (self.inner_planes[1], self.inner_angles[1]),
-            ],
-        }
-    }
-
     /// Advance the animation by `dt` seconds (frame-rate independent).
     fn advance(&mut self, dt: f64) {
         for i in 0..2 {
             self.angles[i] += self.speeds[i] * self.scale * dt;
-            if self.inner_index.is_some() {
-                self.inner_angles[i] += self.inner_speeds[i] * self.scale * dt;
+        }
+        for n in &mut self.nested {
+            if n.index.is_some() {
+                for i in 0..2 {
+                    n.angles[i] += n.speeds[i] * self.scale * dt;
+                }
             }
         }
     }
@@ -191,17 +214,30 @@ impl App {
         self.reset_spin();
     }
 
-    /// Cycle the inner polytope through `None -> Some(0) -> ... -> Some(n - 1) -> None`.
-    fn step_inner(&mut self, delta: isize) {
-        let slots = self.polytopes.len() + 1;
-        let current_slot = self.inner_index.map_or(0, |i| i + 1);
-        let next_slot = (current_slot as isize + delta).rem_euclid(slots as isize) as usize;
+    /// Cycle nested slot `slot` through `None -> Some(0) -> ... -> Some(n - 1) -> None`.
+    fn step_nested(&mut self, slot: usize, delta: isize) {
+        let n = self.polytopes.len() + 1;
+        let current_slot = self
+            .nested
+            .get(slot)
+            .and_then(|n| n.index)
+            .map_or(0, |i| i + 1);
+        let next_slot = (current_slot as isize + delta).rem_euclid(n as isize) as usize;
         let next = if next_slot == 0 {
             None
         } else {
             Some(next_slot - 1)
         };
-        self.set_inner(next);
+        self.set_nested(slot, next);
+    }
+
+    /// Switch the active nested layer by `delta` (wrapping over all nested slots).
+    fn cycle_active(&mut self, delta: isize) {
+        let n = self.nested.len();
+        if n == 0 {
+            return;
+        }
+        self.active_nested = (self.active_nested as isize + delta).rem_euclid(n as isize) as usize;
     }
 
     /// Number of selectable items in the active tab.
@@ -226,7 +262,11 @@ impl App {
         self.picker_target = target;
         let focus = match target {
             PickerTarget::Outer => self.index,
-            PickerTarget::Inner => self.inner_index.or(self.last_inner).unwrap_or(self.index),
+            PickerTarget::Nested(slot) => self
+                .nested
+                .get(slot)
+                .and_then(|n| n.index.or(n.last))
+                .unwrap_or(self.index),
         };
         for (tab_idx, tab) in self.picker_tabs.iter().enumerate() {
             if let Some(pos) = tab.items.iter().position(|&i| i == focus) {
@@ -270,7 +310,7 @@ impl App {
                     self.index = i;
                     self.reset_spin();
                 }
-                PickerTarget::Inner => self.set_inner(Some(i)),
+                PickerTarget::Nested(slot) => self.set_nested(slot, Some(i)),
             }
         }
         self.picker_open = false;
@@ -298,19 +338,27 @@ impl App {
             KeyCode::Char('+') | KeyCode::Char('=') => self.zoom = (self.zoom * 1.2).min(MAX_ZOOM),
             KeyCode::Char('-') | KeyCode::Char('_') => self.zoom = (self.zoom / 1.2).max(MIN_ZOOM),
             KeyCode::Char('>') | KeyCode::Char('.') => {
-                self.inner_scale = (self.inner_scale + INNER_SCALE_STEP).min(MAX_INNER_SCALE);
+                if let Some(n) = self.nested.get_mut(self.active_nested) {
+                    n.scale = (n.scale + NESTED_SCALE_STEP).min(MAX_NESTED_SCALE);
+                }
             }
             KeyCode::Char('<') | KeyCode::Char(',') => {
-                self.inner_scale = (self.inner_scale - INNER_SCALE_STEP).max(MIN_INNER_SCALE);
+                if let Some(n) = self.nested.get_mut(self.active_nested) {
+                    n.scale = (n.scale - NESTED_SCALE_STEP).max(MIN_NESTED_SCALE);
+                }
             }
             KeyCode::Char(']') => self.step(1),
             KeyCode::Char('[') => self.step(-1),
-            KeyCode::Char('}') => self.step_inner(1),
-            KeyCode::Char('{') => self.step_inner(-1),
+            KeyCode::Char(';') => self.cycle_active(1),
+            KeyCode::Char('\'') => self.cycle_active(-1),
+            KeyCode::Char('}') => self.step_nested(self.active_nested, 1),
+            KeyCode::Char('{') => self.step_nested(self.active_nested, -1),
             KeyCode::Char('/') | KeyCode::Tab => self.open_picker(PickerTarget::Outer),
-            KeyCode::Char('i') => self.open_picker(PickerTarget::Inner),
-            KeyCode::Char('I') => self.toggle_inner(),
-            KeyCode::Char('x') | KeyCode::Backspace | KeyCode::Delete => self.set_inner(None),
+            KeyCode::Char('i') => self.open_picker(PickerTarget::Nested(self.active_nested)),
+            KeyCode::Char('I') => self.toggle_nested(self.active_nested),
+            KeyCode::Char('x') | KeyCode::Backspace | KeyCode::Delete => {
+                self.set_nested(self.active_nested, None)
+            }
             KeyCode::Char(' ') => self.paused = !self.paused,
             KeyCode::Char('?') | KeyCode::Char('h') => self.help_open = true,
             _ => {}
@@ -326,9 +374,11 @@ impl App {
             KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => self.switch_tab(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => self.switch_tab(1),
             KeyCode::Char('x') | KeyCode::Backspace | KeyCode::Delete
-                if self.picker_target == PickerTarget::Inner =>
+                if matches!(self.picker_target, PickerTarget::Nested(_)) =>
             {
-                self.set_inner(None);
+                if let PickerTarget::Nested(slot) = self.picker_target {
+                    self.set_nested(slot, None);
+                }
                 self.picker_open = false;
             }
             KeyCode::Enter => self.confirm_picker(),
@@ -344,12 +394,20 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
 
     while app.running {
         let rot = app.rotation();
-        let inner_rot = app.inner_rotation();
-        let inner = app.inner().map(|poly| InnerPolytope {
-            poly,
-            rot: &inner_rot,
-            scale: app.inner_scale,
-        });
+        // Collect the non-empty nested layers (each with its own rotation and scale) for rendering.
+        let active: Vec<(usize, f64, Rotation)> = app
+            .nested
+            .iter()
+            .filter_map(|n| n.index.map(|i| (i, n.scale, n.rotation())))
+            .collect();
+        let nested: Vec<NestedPolytope> = active
+            .iter()
+            .map(|(idx, scale, rot)| NestedPolytope {
+                poly: &app.polytopes[*idx],
+                rot,
+                scale: *scale,
+            })
+            .collect();
         terminal.draw(|frame| {
             let area = frame.area();
             render::draw_polytope(
@@ -357,7 +415,7 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
                 area,
                 app.current(),
                 &rot,
-                inner.as_ref(),
+                &nested,
                 app.zoom,
                 app.paused,
             );
@@ -367,7 +425,7 @@ pub fn run(mut terminal: DefaultTerminal) -> io::Result<()> {
             if app.picker_open {
                 let current_index = match app.picker_target {
                     PickerTarget::Outer => Some(app.index),
-                    PickerTarget::Inner => app.inner_index,
+                    PickerTarget::Nested(slot) => app.nested.get(slot).and_then(|n| n.index),
                 };
                 render::draw_picker(
                     frame,
@@ -408,87 +466,88 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_to_no_inner_polytope() {
+    fn defaults_to_no_nested_polytopes() {
         let app = App::new();
-        assert_eq!(app.inner_index, None);
-        assert!(app.inner().is_none());
-        assert!((app.inner_scale - DEFAULT_INNER_SCALE).abs() < 1e-12);
+        assert_eq!(app.nested.len(), MAX_NESTED);
+        assert!(app.nested.iter().all(|n| n.index.is_none()));
+        assert_eq!(app.active_nested, 0);
+        assert!((app.nested[0].scale - DEFAULT_NESTED_SCALE).abs() < 1e-12);
     }
 
     #[test]
-    fn picker_selects_and_clears_inner_polytope() {
+    fn picker_selects_and_clears_nested_polytope() {
         let mut app = App::new();
-        // Press 'i' to open the inner picker, move down one item, and confirm.
+        // Press 'i' to open the nested picker, move down one item, and confirm.
         app.on_key(KeyCode::Char('i'));
         assert!(app.picker_open);
-        assert_eq!(app.picker_target, PickerTarget::Inner);
+        assert_eq!(app.picker_target, PickerTarget::Nested(0));
         app.on_key(KeyCode::Down);
         app.on_key(KeyCode::Enter);
         assert!(!app.picker_open);
-        assert_eq!(app.inner_index, Some(1));
+        assert_eq!(app.nested[0].index, Some(1));
         assert_eq!(app.index, 0); // outer polytope unchanged
 
-        // Pressing 'x' inside the inner picker clears the inner polytope and closes it.
+        // Pressing 'x' inside the nested picker clears that layer and closes it.
         app.on_key(KeyCode::Char('i'));
         assert!(app.picker_open);
         app.on_key(KeyCode::Char('x'));
         assert!(!app.picker_open);
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
     }
 
     #[test]
-    fn toggle_inner_remembers_last_selection() {
+    fn toggle_nested_remembers_last_selection() {
         let mut app = App::new();
-        app.set_inner(Some(3));
-        assert_eq!(app.inner_index, Some(3));
+        app.set_nested(0, Some(3));
+        assert_eq!(app.nested[0].index, Some(3));
 
         // Shift+I turns it off.
         app.on_key(KeyCode::Char('I'));
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
 
-        // Shift+I again restores the last selected inner polytope.
+        // Shift+I again restores the last selected nested polytope.
         app.on_key(KeyCode::Char('I'));
-        assert_eq!(app.inner_index, Some(3));
+        assert_eq!(app.nested[0].index, Some(3));
 
-        // 'x' clears it without losing last_inner.
+        // 'x' clears it without losing last.
         app.on_key(KeyCode::Char('x'));
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
         app.on_key(KeyCode::Char('I'));
-        assert_eq!(app.inner_index, Some(3));
+        assert_eq!(app.nested[0].index, Some(3));
     }
 
     #[test]
-    fn step_inner_cycles_through_none_and_all_polytopes() {
+    fn step_nested_cycles_through_none_and_all_polytopes() {
         let mut app = App::new();
         let n = app.polytopes.len();
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
 
         app.on_key(KeyCode::Char('}'));
-        assert_eq!(app.inner_index, Some(0));
+        assert_eq!(app.nested[0].index, Some(0));
 
         // Stepping backwards from Some(0) returns to None, then wraps to Some(n - 1).
         app.on_key(KeyCode::Char('{'));
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
         app.on_key(KeyCode::Char('{'));
-        assert_eq!(app.inner_index, Some(n - 1));
+        assert_eq!(app.nested[0].index, Some(n - 1));
 
         // Stepping forward from Some(n - 1) returns to None.
         app.on_key(KeyCode::Char('}'));
-        assert_eq!(app.inner_index, None);
+        assert_eq!(app.nested[0].index, None);
     }
 
     #[test]
-    fn inner_scale_is_clamped_to_bounds() {
+    fn nested_scale_is_clamped_to_bounds() {
         let mut app = App::new();
         for _ in 0..50 {
             app.on_key(KeyCode::Char('>'));
         }
-        assert!((app.inner_scale - MAX_INNER_SCALE).abs() < 1e-12);
+        assert!((app.nested[0].scale - MAX_NESTED_SCALE).abs() < 1e-12);
 
         for _ in 0..50 {
             app.on_key(KeyCode::Char('<'));
         }
-        assert!((app.inner_scale - MIN_INNER_SCALE).abs() < 1e-12);
+        assert!((app.nested[0].scale - MIN_NESTED_SCALE).abs() < 1e-12);
     }
 
     #[test]
@@ -516,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn inner_spin_uses_dimension_appropriate_planes_and_advances() {
+    fn nested_spin_uses_dimension_appropriate_planes_and_advances() {
         let mut app = App::new();
         let idx_4d = app
             .polytopes
@@ -524,14 +583,51 @@ mod tests {
             .position(|p| !p.is_3d())
             .expect("4D polytope exists");
 
-        // Outer stays 3D (index 0), inner is 4D.
-        app.set_inner(Some(idx_4d));
+        // Outer stays 3D (index 0), nested layer is 4D.
+        app.set_nested(0, Some(idx_4d));
         assert!(app.current().is_3d());
         assert_eq!(app.planes, [Plane::YZ, Plane::XZ]);
-        assert_eq!(app.inner_planes, [Plane::XW, Plane::YZ]);
+        assert_eq!(app.nested[0].planes, [Plane::XW, Plane::YZ]);
 
         app.advance(0.5);
         assert!(app.angles[0] != 0.0 && app.angles[1] != 0.0);
-        assert!(app.inner_angles[0] != 0.0 && app.inner_angles[1] != 0.0);
+        assert!(app.nested[0].angles[0] != 0.0 && app.nested[0].angles[1] != 0.0);
+    }
+
+    #[test]
+    fn nested_slots_are_independent() {
+        let mut app = App::new();
+        app.set_nested(0, Some(0));
+        app.set_nested(1, Some(2));
+        assert_eq!(app.nested[0].index, Some(0));
+        assert_eq!(app.nested[1].index, Some(2));
+        assert_eq!(app.nested[2].index, None);
+
+        // Clearing one slot leaves the others intact.
+        app.set_nested(0, None);
+        assert_eq!(app.nested[0].index, None);
+        assert_eq!(app.nested[1].index, Some(2));
+    }
+
+    #[test]
+    fn active_nested_slot_switches_and_targets_keys() {
+        let mut app = App::new();
+        assert_eq!(app.active_nested, 0);
+
+        // Forward switch moves to the next layer.
+        app.on_key(KeyCode::Char(';'));
+        assert_eq!(app.active_nested, 1);
+        app.set_nested(1, Some(4));
+        assert_eq!(app.nested[1].index, Some(4));
+
+        // Backwards switch from slot 0 wraps to the last layer.
+        app.on_key(KeyCode::Char('\'')); // 1 -> 0
+        assert_eq!(app.active_nested, 0);
+        app.on_key(KeyCode::Char('\'')); // 0 -> wraps to MAX_NESTED - 1
+        assert_eq!(app.active_nested, MAX_NESTED - 1);
+
+        // The 'i' picker now targets the active layer.
+        app.on_key(KeyCode::Char('i'));
+        assert_eq!(app.picker_target, PickerTarget::Nested(MAX_NESTED - 1));
     }
 }

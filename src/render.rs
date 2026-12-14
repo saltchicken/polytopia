@@ -21,25 +21,38 @@ const WORLD_HALF: f64 = 3.0;
 /// aspect ratio differs noticeably from 2:1.
 const CELL_ASPECT: f64 = 2.0;
 
-/// Optional nested polytope drawn inside the primary (outer) polytope.
-pub struct InnerPolytope<'a> {
+/// A nested polytope drawn inside the primary (outer) polytope. Each nested layer has its own
+/// rotation and relative scale so multiple shapes can be stacked concentrically.
+pub struct NestedPolytope<'a> {
     pub poly: &'a Polytope,
     pub rot: &'a Rotation,
     pub scale: f64,
 }
 
-/// Which polytope slot the picker overlay is selecting for.
+/// Which polytope slot the picker overlay is selecting for: the outer shape, or one of the
+/// nested layers (by index).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerTarget {
     Outer,
-    Inner,
+    Nested(usize),
 }
 
-/// Color palette used to depth-shade a polytope so outer and inner shapes stay visually distinct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Palette {
-    Cyan,
-    Amber,
+impl PickerTarget {
+    /// True when this target is a nested layer (as opposed to the outer polytope).
+    pub fn is_nested(&self) -> bool {
+        matches!(self, Self::Nested(_))
+    }
+}
+
+/// Base hue direction for a polytope layer. Layer 0 is the outer shape; layers 1.. are the nested
+/// shapes, each in a distinct color so concentric wireframes stay visually separable.
+fn base_hue(layer: usize) -> (f64, f64, f64) {
+    match layer {
+        0 => (0.0, 1.0, 1.0),   // cyan (outer)
+        1 => (1.0, 0.68, 0.12), // amber
+        2 => (1.0, 0.35, 0.75), // magenta
+        _ => (0.35, 1.0, 0.45), // green
+    }
 }
 
 /// A projected wireframe primitive tagged with its 3D depth for back-to-front painter's ordering.
@@ -82,7 +95,7 @@ fn push_polytope_primitives(
     poly: &Polytope,
     rot: &Rotation,
     scale: f64,
-    palette: Palette,
+    layer: usize,
 ) {
     let points: Vec<(f64, f64, f64)> = poly
         .vertices
@@ -97,7 +110,7 @@ fn push_polytope_primitives(
         let (x1, y1, z1) = points[a];
         let (x2, y2, z2) = points[b];
         let depth = (z1 + z2) / 2.0;
-        let color = shade(depth, min_depth, max_depth, palette);
+        let color = shade(depth, min_depth, max_depth, layer);
         out.push(DrawPrimitive::Edge {
             x1,
             y1,
@@ -109,7 +122,7 @@ fn push_polytope_primitives(
     }
 
     for &(x, y, z) in &points {
-        let color = shade(z, min_depth, max_depth, palette);
+        let color = shade(z, min_depth, max_depth, layer);
         out.push(DrawPrimitive::Vertex {
             x,
             y,
@@ -119,23 +132,17 @@ fn push_polytope_primitives(
     }
 }
 
-/// Build the combined, back-to-front sorted list of primitives for the outer polytope and an
-/// optional inner polytope.
+/// Build the combined, back-to-front sorted list of primitives for the outer polytope and any
+/// number of nested layers.
 fn build_draw_list(
     poly: &Polytope,
     rot: &Rotation,
-    inner: Option<&InnerPolytope<'_>>,
+    nested: &[NestedPolytope<'_>],
 ) -> Vec<DrawPrimitive> {
     let mut primitives = Vec::new();
-    push_polytope_primitives(&mut primitives, poly, rot, 1.0, Palette::Cyan);
-    if let Some(inner) = inner {
-        push_polytope_primitives(
-            &mut primitives,
-            inner.poly,
-            inner.rot,
-            inner.scale,
-            Palette::Amber,
-        );
+    push_polytope_primitives(&mut primitives, poly, rot, 1.0, 0);
+    for (i, n) in nested.iter().enumerate() {
+        push_polytope_primitives(&mut primitives, n.poly, n.rot, n.scale, i + 1);
     }
     primitives.sort_by(|a, b| {
         a.depth()
@@ -146,9 +153,9 @@ fn build_draw_list(
 }
 
 /// Render `poly` (rotated by `rot`) into `area`, shaded by depth so nearer edges are brighter.
-/// When `inner` is `Some`, also renders the nested inner polytope inside `poly` in a contrasting
-/// amber palette, sorted back-to-front with the outer wireframe so near outer edges pass in front
-/// of the inner shape.
+/// Any nested layers in `nested` are also rendered inside `poly`, each in a contrasting palette,
+/// sorted back-to-front with the outer wireframe so near outer edges pass in front of the inner
+/// shapes.
 ///
 /// The polytope fills the whole `area` (no surrounding border); hotkey help is shown in a
 /// separate modal (see [`draw_help`]). `zoom` scales the viewport (>1 magnifies, <1 shrinks), and
@@ -158,11 +165,11 @@ pub fn draw_polytope(
     area: Rect,
     poly: &Polytope,
     rot: &Rotation,
-    inner: Option<&InnerPolytope<'_>>,
+    nested: &[NestedPolytope<'_>],
     zoom: f64,
     paused: bool,
 ) {
-    let primitives = build_draw_list(poly, rot, inner);
+    let primitives = build_draw_list(poly, rot, nested);
 
     // Fit the polytope to the area with a true 1:1 aspect ratio so it keeps its proportions on any
     // terminal shape and is never stretched. The bounds compensate for both the window's
@@ -262,7 +269,7 @@ pub fn draw_picker(
     let mut lines: Vec<Line> = Vec::new();
     let current_fg = match target {
         PickerTarget::Outer => Color::Cyan,
-        PickerTarget::Inner => Color::Yellow,
+        PickerTarget::Nested(_) => Color::Yellow,
     };
 
     // Only the active section is shown at the top (its full label), followed by its items.
@@ -294,11 +301,10 @@ pub fn draw_picker(
         }
     }
 
-    let hint = match target {
-        PickerTarget::Outer => "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · Esc close",
-        PickerTarget::Inner => {
-            "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · x/Bksp clear · Esc close"
-        }
+    let hint = if target.is_nested() {
+        "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · x/Bksp clear · Esc close"
+    } else {
+        "  ←/→ or h/l or Tab: tabs · ↑/↓ move · Enter select · Esc close"
     };
     lines.push(Line::from(Span::styled(
         hint,
@@ -315,9 +321,10 @@ pub fn draw_picker(
     let y = area.y + (area.height.saturating_sub(block_h)) / 2;
     let rect = Rect::new(x, y, block_w, block_h);
 
-    let title = match target {
-        PickerTarget::Outer => " Choose polytope ",
-        PickerTarget::Inner => " Choose inner polytope ",
+    let title = if target.is_nested() {
+        " Choose nested polytope "
+    } else {
+        " Choose polytope "
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -346,16 +353,17 @@ pub fn draw_picker(
 /// rotating polytope as an opaque card (the same technique as [`draw_picker`]) so the wireframe
 /// behind it neither shows through nor tints the text.
 pub fn draw_help(frame: &mut Frame, area: Rect) {
-    let rows: [(&str, &str); 12] = [
+    let rows: [(&str, &str); 13] = [
         ("↑ / ↓", "spin speed"),
         ("+ / -", "zoom"),
         ("[ / ]", "cycle outer polytope"),
-        ("{ / }", "cycle inner polytope"),
-        ("< / >", "inner size"),
+        ("; / '", "switch nested layer"),
+        ("{ / }", "cycle active nested polytope"),
+        ("< / >", "active nested size"),
         ("/", "pick outer polytope"),
-        ("i", "pick inner polytope"),
-        ("I", "toggle inner on/off"),
-        ("x", "clear inner polytope"),
+        ("i", "pick active nested polytope"),
+        ("I", "toggle active nested on/off"),
+        ("x", "clear active nested polytope"),
         ("space", "pause / resume"),
         ("? / h", "show this help"),
         ("q / Esc", "quit"),
@@ -415,18 +423,16 @@ pub fn draw_help(frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-/// Map a depth value to a cyan (outer) or amber (inner) shade; nearer points are brighter.
-fn shade(depth: f64, min_depth: f64, max_depth: f64, palette: Palette) -> Color {
+/// Map a depth value to a shade of the given layer's base hue; nearer points are brighter.
+fn shade(depth: f64, min_depth: f64, max_depth: f64, layer: usize) -> Color {
     let t = if max_depth > min_depth {
         (depth - min_depth) / (max_depth - min_depth)
     } else {
         0.5
     };
-    let v = (90.0 + 165.0 * t.clamp(0.0, 1.0)) as u8;
-    match palette {
-        Palette::Cyan => Color::Rgb(0, v, v),
-        Palette::Amber => Color::Rgb(v, (v as f64 * 0.68) as u8, (v as f64 * 0.12) as u8),
-    }
+    let v = 90.0 + 165.0 * t.clamp(0.0, 1.0);
+    let (r, g, b) = base_hue(layer);
+    Color::Rgb((v * r) as u8, (v * g) as u8, (v * b) as u8)
 }
 
 #[cfg(test)]
@@ -487,16 +493,16 @@ mod tests {
     }
 
     #[test]
-    fn build_draw_list_includes_both_polytopes_and_sorts_by_depth() {
+    fn build_draw_list_includes_all_layers_and_sorts_by_depth() {
         let outer = Polytope::cube();
         let inner_poly = Polytope::tetrahedron();
         let rot = Rotation::identity();
-        let inner = InnerPolytope {
+        let nested = [NestedPolytope {
             poly: &inner_poly,
             rot: &rot,
             scale: 0.45,
-        };
-        let list = build_draw_list(&outer, &rot, Some(&inner));
+        }];
+        let list = build_draw_list(&outer, &rot, &nested);
 
         // Total primitives = outer edges + outer vertices + inner edges + inner vertices.
         let expected_len = outer.edges.len()
@@ -517,17 +523,17 @@ mod tests {
     }
 
     #[test]
-    fn inner_polytope_projects_within_outer_extent() {
+    fn nested_polytope_projects_within_outer_extent() {
         let outer = Polytope::cube();
         let inner_poly = Polytope::cube();
         let rot = Rotation::identity();
-        let inner = InnerPolytope {
+        let nested = [NestedPolytope {
             poly: &inner_poly,
             rot: &rot,
             scale: 0.45,
-        };
-        let outer_only = build_draw_list(&outer, &rot, None);
-        let with_inner = build_draw_list(&outer, &rot, Some(&inner));
+        }];
+        let outer_only = build_draw_list(&outer, &rot, &[]);
+        let with_inner = build_draw_list(&outer, &rot, &nested);
 
         let max_outer_depth = outer_only
             .iter()
@@ -545,11 +551,17 @@ mod tests {
     }
 
     #[test]
-    fn palettes_produce_distinct_colors() {
-        let cyan = shade(1.0, 0.0, 1.0, Palette::Cyan);
-        let amber = shade(1.0, 0.0, 1.0, Palette::Amber);
-        assert_ne!(cyan, amber);
-        assert_eq!(cyan, Color::Rgb(0, 255, 255));
+    fn layers_produce_distinct_colors() {
+        let outer = shade(1.0, 0.0, 1.0, 0);
+        let nested = shade(1.0, 0.0, 1.0, 1);
+        assert_ne!(outer, nested);
+        assert_eq!(outer, Color::Rgb(0, 255, 255));
+        // Each layer must be a distinct hue.
+        let l2 = shade(1.0, 0.0, 1.0, 2);
+        let l3 = shade(1.0, 0.0, 1.0, 3);
+        assert_ne!(outer, l2);
+        assert_ne!(nested, l2);
+        assert_ne!(l2, l3);
     }
 
     #[test]
@@ -562,15 +574,15 @@ mod tests {
         let outer = Polytope::tesseract();
         let inner_poly = Polytope::octahedron();
         let rot = Rotation::identity();
-        let inner = InnerPolytope {
+        let nested = [NestedPolytope {
             poly: &inner_poly,
             rot: &rot,
             scale: 0.45,
-        };
+        }];
 
         terminal
             .draw(|frame| {
-                draw_polytope(frame, frame.area(), &outer, &rot, Some(&inner), 1.0, false);
+                draw_polytope(frame, frame.area(), &outer, &rot, &nested, 1.0, false);
             })
             .unwrap();
 
@@ -614,7 +626,8 @@ mod tests {
             .collect();
         assert!(all_text.contains("Help"));
         assert!(all_text.contains("spin speed"));
-        assert!(all_text.contains("pick inner polytope"));
+        assert!(all_text.contains("pick active nested polytope"));
+        assert!(all_text.contains("switch nested layer"));
         assert!(all_text.contains("show this help"));
     }
 
@@ -638,7 +651,7 @@ mod tests {
                     0,
                     0,
                     Some(0),
-                    PickerTarget::Inner,
+                    PickerTarget::Nested(0),
                 );
             })
             .unwrap();
@@ -647,7 +660,7 @@ mod tests {
         let all_text: String = (0..30)
             .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect();
-        assert!(all_text.contains("Choose inner polytope"));
+        assert!(all_text.contains("Choose nested polytope"));
         assert!(all_text.contains("x/Bksp clear"));
     }
 }
